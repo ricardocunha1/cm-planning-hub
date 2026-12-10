@@ -36,8 +36,8 @@ class ReleasePlanRow(Base):
 
 
 class User(Base):
-    """A signed-in Google account (table `users`), upserted by `sub` (the
-    stable Google subject id) at every login."""
+    """A signed-in OIDC account (table `users`), upserted by `sub` (the
+    stable OIDC subject id) at every login."""
 
     __tablename__ = "users"
 

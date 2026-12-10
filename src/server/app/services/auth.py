@@ -1,4 +1,4 @@
-"""Google OIDC login (plans/oauth-authentication.md): the OIDC client, the
+"""OIDC login (plans/oauth-authentication.md): the OIDC client, the
 checks on the verified ID token claims, and the user upsert.
 
 The authorization-code flow runs on the server with PKCE, `state` and `nonce`;
@@ -18,7 +18,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import Settings
 from app.models import User
 
-GOOGLE_METADATA_URL = "https://accounts.google.com/.well-known/openid-configuration"
 SESSION_USER_KEY = "user_id"
 
 # Codes sent to the SPA as `/login?error=<code>`; the client maps them to messages.
@@ -26,7 +25,6 @@ ERROR_LOGIN_FAILED = "login_failed"
 ERROR_ACCESS_DENIED = "access_denied"
 ERROR_STATE_MISMATCH = "state_mismatch"
 ERROR_INVALID_CLAIMS = "invalid_claims"
-ERROR_EMAIL_NOT_VERIFIED = "email_not_verified"
 ERROR_DOMAIN_NOT_ALLOWED = "domain_not_allowed"
 
 
@@ -39,8 +37,8 @@ class AuthError(Exception):
 
 
 @dataclass(frozen=True)
-class GoogleProfile:
-    """The identity taken from a verified Google ID token."""
+class OidcProfile:
+    """The identity taken from a verified OIDC ID token."""
 
     sub: str
     email: str
@@ -49,23 +47,31 @@ class GoogleProfile:
 
 
 @lru_cache
-def _oauth_client(client_id: str, client_secret: str) -> Any:
+def _oauth_client(metadata_url: str, client_id: str, client_secret: str, scopes: str) -> Any:
     oauth = OAuth()
+    client_kwargs: dict[str, str] = {"scope": scopes, "code_challenge_method": "S256"}
+    if not client_secret:
+        # Public client: PKCE only, no client authentication at the token endpoint.
+        client_kwargs["token_endpoint_auth_method"] = "none"
     return oauth.register(
-        name="google",
+        name="oidc",
         client_id=client_id,
-        client_secret=client_secret,
-        server_metadata_url=GOOGLE_METADATA_URL,
-        client_kwargs={"scope": "openid email profile", "code_challenge_method": "S256"},
+        client_secret=client_secret or None,
+        server_metadata_url=metadata_url,
+        client_kwargs=client_kwargs,
     )
 
 
 def build_oidc_client(settings: Settings) -> Any:
-    """The authlib Starlette client for Google (cached per credentials). It
-    exposes `authorize_redirect(request, redirect_uri)` and
-    `authorize_access_token(request)`; the latter returns the token with the
-    validated claims in `userinfo`. Tests replace it with a fake."""
-    return _oauth_client(settings.google_client_id, settings.google_client_secret)
+    """The authlib Starlette client for the OIDC provider (cached per
+    metadata URL, client id, secret and scopes). Without a secret it is a public
+    client (PKCE, no client authentication). It exposes
+    `authorize_redirect(request, redirect_uri)` and `authorize_access_token(request)`;
+    the latter returns the token with the validated claims in `userinfo`. Tests
+    replace it with a fake."""
+    return _oauth_client(
+        settings.oidc_metadata_url, settings.oidc_client_id, settings.oidc_client_secret, settings.oidc_scopes
+    )
 
 
 def callback_url(settings: Settings) -> str:
@@ -75,33 +81,33 @@ def callback_url(settings: Settings) -> str:
     return f"{settings.public_base_url}/api/auth/callback"
 
 
-def profile_from_claims(claims: Mapping[str, Any], allowed_domains: tuple[str, ...]) -> GoogleProfile:
+def profile_from_claims(claims: Mapping[str, Any], allowed_domains: tuple[str, ...]) -> OidcProfile:
     """Check the ID token claims and extract the profile.
 
     Raises:
-        AuthError: `invalid_claims` (no `sub`/`email`), `email_not_verified`
-            (`email_verified` is not exactly true) or `domain_not_allowed`
+        AuthError: `invalid_claims` (no `sub`/`email`) or `domain_not_allowed`
             (the email domain is not in `allowed_domains`, when that is set).
     """
     sub = claims.get("sub")
     email = claims.get("email")
     if not isinstance(sub, str) or not sub or not isinstance(email, str) or "@" not in email:
         raise AuthError(ERROR_INVALID_CLAIMS)
-    if claims.get("email_verified") is not True:
-        raise AuthError(ERROR_EMAIL_NOT_VERIFIED)
     if allowed_domains and email.rsplit("@", 1)[1].lower() not in allowed_domains:
         raise AuthError(ERROR_DOMAIN_NOT_ALLOWED)
-    name = claims.get("name")
+    name = next(
+        (v.strip() for v in (claims.get("name"), claims.get("preferred_username")) if isinstance(v, str) and v.strip()),
+        email,
+    )
     picture = claims.get("picture")
-    return GoogleProfile(
+    return OidcProfile(
         sub=sub,
         email=email,
-        name=name.strip() if isinstance(name, str) and name.strip() else email,
+        name=name,
         picture_url=picture if isinstance(picture, str) and picture else None,
     )
 
 
-async def upsert_user(session: AsyncSession, profile: GoogleProfile) -> User:
+async def upsert_user(session: AsyncSession, profile: OidcProfile) -> User:
     """Insert the user, or refresh email/name/picture and `last_login_at` of the
     existing one with the same `sub`; commits and returns the row."""
     insert_stmt = insert(User).values(

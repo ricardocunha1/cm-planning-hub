@@ -174,15 +174,19 @@ def test_auth_defaults():
     assert settings.auth_enabled is True
     assert settings.auth_allowed_email_domains == ()
     assert settings.session_max_age_seconds == DEFAULT_SESSION_MAX_AGE_SECONDS == 8 * 60 * 60
-    assert (settings.google_client_id, settings.google_client_secret) == ("", "")
+    assert (settings.oidc_client_id, settings.oidc_client_secret) == ("", "")
+    assert settings.oidc_metadata_url == ""
+    assert settings.oidc_scopes == "openid email profile"
     assert (settings.session_secret, settings.pat_encryption_key) == ("", "")
 
 
 def test_auth_settings_are_read_from_the_environment():
     settings = Settings.from_env(
         {
-            "GOOGLE_CLIENT_ID": " id ",
-            "GOOGLE_CLIENT_SECRET": "secret",
+            "OIDC_CLIENT_ID": " id ",
+            "OIDC_CLIENT_SECRET": "secret",
+            "OIDC_METADATA_URL": " https://idp/.well-known/openid-configuration ",
+            "OIDC_SCOPES": " openid   email ",
             "SESSION_SECRET": "s3",
             "PAT_ENCRYPTION_KEY": "key",
             "AUTH_ENABLED": "false",
@@ -190,7 +194,10 @@ def test_auth_settings_are_read_from_the_environment():
             "SESSION_MAX_AGE_SECONDS": "60",
         }
     )
-    assert settings.google_client_id == "id"
+    assert settings.oidc_client_id == "id"
+    assert settings.oidc_client_secret == "secret"
+    assert settings.oidc_metadata_url == "https://idp/.well-known/openid-configuration"
+    assert settings.oidc_scopes == "openid email"
     assert settings.auth_enabled is False
     assert settings.auth_allowed_email_domains == ("example.com", "foo.org")
     assert settings.session_max_age_seconds == 60
@@ -206,7 +213,7 @@ def test_invalid_auth_enabled_stays_enabled():
 
 
 def test_auth_secrets_are_not_in_repr():
-    settings = Settings.from_env({"GOOGLE_CLIENT_SECRET": "top-secret", "SESSION_SECRET": "cookie-key", "PAT_ENCRYPTION_KEY": "fernet"})
+    settings = Settings.from_env({"OIDC_CLIENT_SECRET": "top-secret", "SESSION_SECRET": "cookie-key", "PAT_ENCRYPTION_KEY": "fernet"})
     text = repr(settings)
     assert "top-secret" not in text and "cookie-key" not in text and "fernet" not in text
 
@@ -214,18 +221,23 @@ def test_auth_secrets_are_not_in_repr():
 def test_auth_config_errors_lists_every_missing_secret():
     errors = Settings.from_env({}).auth_config_errors()
     assert [e.split(" ")[0] for e in errors] == [
-        "GOOGLE_CLIENT_ID",
-        "GOOGLE_CLIENT_SECRET",
+        "OIDC_CLIENT_ID",
+        "OIDC_METADATA_URL",
         "SESSION_SECRET",
         "PAT_ENCRYPTION_KEY",
         "PUBLIC_BASE_URL",
     ]
 
 
+def test_auth_config_errors_requires_the_metadata_url_and_has_no_default():
+    errors = Settings.from_env({"OIDC_METADATA_URL": "  "}).auth_config_errors()
+    assert "OIDC_METADATA_URL is required when AUTH_ENABLED is true." in errors
+
+
 def test_auth_config_errors_empty_when_configured_or_disabled():
     configured = {
-        "GOOGLE_CLIENT_ID": "a",
-        "GOOGLE_CLIENT_SECRET": "b",
+        "OIDC_CLIENT_ID": "a",
+        "OIDC_METADATA_URL": "https://idp/.well-known/openid-configuration",
         "SESSION_SECRET": "c" * 32,
         "PAT_ENCRYPTION_KEY": FERNET_KEY,
         "PUBLIC_BASE_URL": "https://hub.example.com",
@@ -244,8 +256,8 @@ def test_cookie_secure_only_for_https_public_url(url, secure):
 
 def test_auth_config_errors_rejects_a_short_session_secret():
     env = {
-        "GOOGLE_CLIENT_ID": "a",
-        "GOOGLE_CLIENT_SECRET": "b",
+        "OIDC_CLIENT_ID": "a",
+        "OIDC_METADATA_URL": "https://idp/.well-known/openid-configuration",
         "PAT_ENCRYPTION_KEY": FERNET_KEY,
         "PUBLIC_BASE_URL": "http://localhost:8080",
     }
@@ -257,8 +269,8 @@ def test_auth_config_errors_rejects_a_short_session_secret():
 @pytest.mark.parametrize("url", ["hub.example.com", "ftp://hub.example.com", "https://", "https://hub.example.com/app", "https://hub.example.com?x=1"])
 def test_auth_config_errors_rejects_a_bad_public_base_url(url):
     env = {
-        "GOOGLE_CLIENT_ID": "a",
-        "GOOGLE_CLIENT_SECRET": "b",
+        "OIDC_CLIENT_ID": "a",
+        "OIDC_METADATA_URL": "https://idp/.well-known/openid-configuration",
         "SESSION_SECRET": "c" * 32,
         "PAT_ENCRYPTION_KEY": FERNET_KEY,
         "PUBLIC_BASE_URL": url,
@@ -270,8 +282,8 @@ def test_auth_config_errors_rejects_a_bad_public_base_url(url):
 
 def test_trailing_slash_of_public_base_url_is_normalised_so_it_passes():
     env = {
-        "GOOGLE_CLIENT_ID": "a",
-        "GOOGLE_CLIENT_SECRET": "b",
+        "OIDC_CLIENT_ID": "a",
+        "OIDC_METADATA_URL": "https://idp/.well-known/openid-configuration",
         "SESSION_SECRET": "c" * 32,
         "PAT_ENCRYPTION_KEY": FERNET_KEY,
         "PUBLIC_BASE_URL": "http://localhost:8080/",
@@ -282,8 +294,8 @@ def test_trailing_slash_of_public_base_url_is_normalised_so_it_passes():
 @pytest.mark.parametrize("key", ["not-a-key", "short", "a" * 44, "é" * 44])
 def test_auth_config_errors_rejects_an_invalid_pat_encryption_key(key):
     env = {
-        "GOOGLE_CLIENT_ID": "a",
-        "GOOGLE_CLIENT_SECRET": "b",
+        "OIDC_CLIENT_ID": "a",
+        "OIDC_METADATA_URL": "https://idp/.well-known/openid-configuration",
         "SESSION_SECRET": "c" * 32,
         "PAT_ENCRYPTION_KEY": key,
         "PUBLIC_BASE_URL": "http://localhost:8080",
@@ -296,3 +308,4 @@ def test_auth_config_errors_rejects_an_invalid_pat_encryption_key(key):
 def test_is_valid_fernet_key():
     assert is_valid_fernet_key(FERNET_KEY)
     assert not is_valid_fernet_key("")
+

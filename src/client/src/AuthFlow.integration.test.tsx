@@ -25,7 +25,6 @@ const SERVER_CODES = [
   "access_denied",
   "state_mismatch",
   "invalid_claims",
-  "email_not_verified",
   "domain_not_allowed",
 ];
 

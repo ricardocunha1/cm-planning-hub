@@ -2,7 +2,7 @@
 
 Each test builds its own app with `create_app(settings)` (authentication on,
 unlike the global `app` the rest of the suite uses), a fake OIDC client and a
-fake database session; nothing touches Google or PostgreSQL."""
+fake database session; nothing touches the OIDC provider or PostgreSQL."""
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -19,15 +19,15 @@ from app.main import create_app
 from app.models import User
 
 CSRF = {"X-Requested-With": "planning-hub"}
-CLAIMS = {"sub": "g-1", "email": "ana@example.com", "email_verified": True, "name": "Ana", "picture": "https://x/p.png"}
+CLAIMS = {"sub": "g-1", "email": "ana@example.com", "name": "Ana", "picture": "https://x/p.png"}
 
 
 def make_settings(**overrides) -> Settings:
     values = dict(
         ado_allowed_hosts=("dev.azure.com",),
         ado_timeout_seconds=5.0,
-        google_client_id="client-id",
-        google_client_secret="client-secret",
+        oidc_client_id="client-id",
+        oidc_client_secret="",
         session_secret="s" * 32,
         auth_enabled=True,
         public_base_url="http://localhost:8080",
@@ -48,8 +48,8 @@ class FakeOidc:
     async def authorize_redirect(self, request, redirect_uri):
         self.session_at_login = dict(request.session)
         self.redirect_uri = redirect_uri
-        request.session["_state_google_abc"] = {"data": "state"}
-        return RedirectResponse("https://accounts.google.com/o/oauth2/v2/auth?state=abc", status_code=302)
+        request.session["_state_oidc_abc"] = {"data": "state"}
+        return RedirectResponse("https://auth.example.com/auth?state=abc", status_code=302)
 
     async def authorize_access_token(self, request):
         if self.error:
@@ -106,11 +106,11 @@ def login(client: TestClient):
 # --- login -----------------------------------------------------------------
 
 
-def test_login_redirects_to_google_with_the_configured_redirect_uri():
+def test_login_redirects_to_the_oidc_provider_with_the_configured_redirect_uri():
     client, oidc, _ = build(make_settings(public_base_url="https://hub.example.com"), base_url="https://hub.example.com")
     response = client.get("/api/auth/login", follow_redirects=False)
     assert response.status_code == 302
-    assert response.headers["location"].startswith("https://accounts.google.com/")
+    assert response.headers["location"].startswith("https://auth.example.com/")
     assert oidc.redirect_uri == "https://hub.example.com/api/auth/callback"
 
 
@@ -183,13 +183,6 @@ def test_callback_failures_redirect_to_login_with_a_code_and_no_session(error, c
     assert client.get("/api/auth/me").status_code == 401
 
 
-def test_callback_rejects_unverified_email():
-    client, _, db = build(oidc=FakeOidc(claims={**CLAIMS, "email_verified": False}))
-    response = client.get("/api/auth/callback?state=abc&code=c", follow_redirects=False)
-    assert response.headers["location"] == "/login?error=email_not_verified"
-    assert db.users == {} and db.commits == 0
-
-
 def test_callback_rejects_a_disallowed_domain_and_allows_a_listed_one():
     client, _, db = build(make_settings(auth_allowed_email_domains=("corp.com",)))
     response = client.get("/api/auth/callback?state=abc&code=c", follow_redirects=False)
@@ -212,7 +205,7 @@ def test_a_failed_callback_does_not_keep_an_earlier_session():
 def test_real_authlib_client_sends_pkce_state_nonce_and_rejects_a_foreign_state():
     oauth = OAuth()
     real = oauth.register(
-        name="google",
+        name="oidc",
         client_id="client-id",
         client_secret="client-secret",
         authorize_url="https://accounts.example/authorize",

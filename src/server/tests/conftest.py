@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 
 import pytest
-# The tests run without Google credentials: switch authentication off for the
+# The tests run without OIDC credentials: switch authentication off for the
 # whole process before the app is imported (the auth tests build their own app
 # with explicit settings). Set unconditionally so a developer's shell cannot
 # make the suite fail.

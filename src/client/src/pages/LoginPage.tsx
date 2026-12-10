@@ -8,9 +8,8 @@ import { HUB_NAME } from "../lib/tools";
 const ERROR_MESSAGES: Record<string, string> = {
   access_denied: "Sign-in was cancelled. Please try again.",
   domain_not_allowed: "Your account's email domain is not allowed to use this application.",
-  email_not_verified: "Your Google account's email address is not verified.",
   state_mismatch: "The sign-in session expired or was invalid. Please try again.",
-  invalid_claims: "Google did not return a valid identity for your account. Please try again.",
+  invalid_claims: "The sign-in provider did not return a valid identity for your account. Please try again.",
   login_failed: "Sign-in failed. Please try again or contact an administrator if it persists.",
 };
 const DEFAULT_ERROR = "Sign-in failed. Please try again.";
