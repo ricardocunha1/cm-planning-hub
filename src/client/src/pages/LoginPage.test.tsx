@@ -33,7 +33,6 @@ describe("LoginPage", () => {
   it.each([
     ["access_denied", /cancelled/],
     ["domain_not_allowed", /domain/],
-    ["email_not_verified", /not verified/],
     ["state_mismatch", /expired or was invalid/],
     ["invalid_claims", /valid identity/],
     ["login_failed", /contact an administrator/],

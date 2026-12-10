@@ -12,7 +12,7 @@ from app.main import app
 @pytest.fixture()
 def env(monkeypatch):
     get_settings.cache_clear()
-    monkeypatch.setenv("AUTH_ENABLED", "false")  # no Google credentials in tests
+    monkeypatch.setenv("AUTH_ENABLED", "false")  # no OIDC credentials in tests
     yield monkeypatch
     get_settings.cache_clear()
 
@@ -73,9 +73,22 @@ def test_mcp_without_lifespan_answers_503():
 def test_lifespan_refuses_to_start_when_auth_secrets_are_missing(env):
     env.setenv("DB_MIGRATE_ON_STARTUP", "false")
     env.setenv("AUTH_ENABLED", "true")
-    for name in ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "SESSION_SECRET", "PAT_ENCRYPTION_KEY", "PUBLIC_BASE_URL"):
+    for name in ("OIDC_CLIENT_ID", "OIDC_METADATA_URL", "OIDC_CLIENT_SECRET", "SESSION_SECRET", "PAT_ENCRYPTION_KEY", "PUBLIC_BASE_URL"):
         env.delenv(name, raising=False)
-    with pytest.raises(RuntimeError, match="GOOGLE_CLIENT_ID is required"):
+    with pytest.raises(RuntimeError, match="OIDC_CLIENT_ID is required"):
+        with TestClient(app):
+            pass
+
+
+def test_lifespan_refuses_to_start_without_the_oidc_metadata_url(env):
+    env.setenv("DB_MIGRATE_ON_STARTUP", "false")
+    env.setenv("AUTH_ENABLED", "true")
+    env.setenv("OIDC_CLIENT_ID", "env-auth")
+    env.setenv("OIDC_METADATA_URL", "  ")
+    env.setenv("SESSION_SECRET", "s" * 32)
+    env.setenv("PAT_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    env.setenv("PUBLIC_BASE_URL", "http://localhost:8080")
+    with pytest.raises(RuntimeError, match="OIDC_METADATA_URL is required when AUTH_ENABLED is true"):
         with TestClient(app):
             pass
 
@@ -83,8 +96,8 @@ def test_lifespan_refuses_to_start_when_auth_secrets_are_missing(env):
 def test_lifespan_starts_with_auth_fully_configured(env):
     env.setenv("DB_MIGRATE_ON_STARTUP", "false")
     env.setenv("AUTH_ENABLED", "true")
-    env.setenv("GOOGLE_CLIENT_ID", "id")
-    env.setenv("GOOGLE_CLIENT_SECRET", "secret")
+    env.setenv("OIDC_CLIENT_ID", "env-auth")
+    env.setenv("OIDC_METADATA_URL", "https://idp.example.com/.well-known/openid-configuration")
     env.setenv("SESSION_SECRET", "s" * 32)
     env.setenv("PAT_ENCRYPTION_KEY", Fernet.generate_key().decode())
     env.setenv("PUBLIC_BASE_URL", "http://localhost:8080")
@@ -95,8 +108,8 @@ def test_lifespan_starts_with_auth_fully_configured(env):
 def test_mcp_stays_open_when_auth_is_enabled(env):
     env.setenv("DB_MIGRATE_ON_STARTUP", "false")
     env.setenv("AUTH_ENABLED", "true")
-    env.setenv("GOOGLE_CLIENT_ID", "id")
-    env.setenv("GOOGLE_CLIENT_SECRET", "secret")
+    env.setenv("OIDC_CLIENT_ID", "env-auth")
+    env.setenv("OIDC_METADATA_URL", "https://idp.example.com/.well-known/openid-configuration")
     env.setenv("SESSION_SECRET", "s" * 32)
     env.setenv("PAT_ENCRYPTION_KEY", Fernet.generate_key().decode())
     env.setenv("PUBLIC_BASE_URL", "http://localhost:8080")
@@ -109,8 +122,8 @@ def test_mcp_stays_open_when_auth_is_enabled(env):
 def test_lifespan_refuses_to_start_with_an_invalid_pat_encryption_key(env):
     env.setenv("DB_MIGRATE_ON_STARTUP", "false")
     env.setenv("AUTH_ENABLED", "true")
-    env.setenv("GOOGLE_CLIENT_ID", "id")
-    env.setenv("GOOGLE_CLIENT_SECRET", "secret")
+    env.setenv("OIDC_CLIENT_ID", "env-auth")
+    env.setenv("OIDC_METADATA_URL", "https://idp.example.com/.well-known/openid-configuration")
     env.setenv("SESSION_SECRET", "s" * 32)
     env.setenv("PUBLIC_BASE_URL", "http://localhost:8080")
     env.setenv("PAT_ENCRYPTION_KEY", "not-a-fernet-key")

@@ -23,6 +23,9 @@ DEFAULT_SESSION_MAX_AGE_SECONDS = 8 * 60 * 60
 MIN_SESSION_SECRET_LENGTH = 32
 
 
+DEFAULT_OIDC_SCOPES = "openid email profile"
+
+
 @dataclass(frozen=True)
 class Settings:
     """Server settings read from the environment (see plans/release-plan-ado.md).
@@ -40,13 +43,13 @@ class Settings:
     `public_base_url` (no trailing `/`, empty when unset) to build board links.
     `ado_description_max_chars` caps each backlog work item's description.
 
-    Authentication (see plans/oauth-authentication.md): Google OIDC login with
-    a signed session cookie. The client id/secret, the session secret and the
+    Authentication (see plans/oauth-authentication.md): OIDC login with
+    a signed session cookie. The OIDC client secret (optional: the client is public), the session secret and the
     PAT encryption key are kept out of `repr`. `auth_enabled=False` turns the
     session requirement off (dev/test only; it is read from the environment,
     never from a request). `pat_encryption_key` is the Fernet key of the stored
     Azure DevOps PATs (required when auth is enabled). `auth_allowed_email_domains` empty means any
-    verified Google account may sign in.
+    authenticated OIDC account may sign in.
     """
 
     ado_allowed_hosts: tuple[str, ...]
@@ -60,8 +63,10 @@ class Settings:
     mcp_allowed_hosts: tuple[str, ...] = tuple(DEFAULT_MCP_ALLOWED_HOSTS.split(","))
     public_base_url: str = ""
     ado_description_max_chars: int = DEFAULT_ADO_DESCRIPTION_MAX_CHARS
-    google_client_id: str = field(default="", repr=False)
-    google_client_secret: str = field(default="", repr=False)
+    oidc_metadata_url: str = ""
+    oidc_client_id: str = ""
+    oidc_client_secret: str = field(default="", repr=False)
+    oidc_scopes: str = DEFAULT_OIDC_SCOPES
     session_secret: str = field(default="", repr=False)
     pat_encryption_key: str = field(default="", repr=False)
     auth_enabled: bool = True
@@ -91,8 +96,10 @@ class Settings:
                 DEFAULT_ADO_DESCRIPTION_MAX_CHARS,
                 "ADO_DESCRIPTION_MAX_CHARS",
             ),
-            google_client_id=(env.get("GOOGLE_CLIENT_ID") or "").strip(),
-            google_client_secret=(env.get("GOOGLE_CLIENT_SECRET") or "").strip(),
+            oidc_metadata_url=(env.get("OIDC_METADATA_URL") or "").strip(),
+            oidc_client_id=(env.get("OIDC_CLIENT_ID") or "").strip(),
+            oidc_client_secret=(env.get("OIDC_CLIENT_SECRET") or "").strip(),
+            oidc_scopes=" ".join((env.get("OIDC_SCOPES") or "").split()) or DEFAULT_OIDC_SCOPES,
             session_secret=env.get("SESSION_SECRET") or "",
             pat_encryption_key=(env.get("PAT_ENCRYPTION_KEY") or "").strip(),
             auth_enabled=_parse_bool(env.get("AUTH_ENABLED"), True, "AUTH_ENABLED"),
@@ -113,8 +120,8 @@ class Settings:
         if not self.auth_enabled:
             return []
         required = {
-            "GOOGLE_CLIENT_ID": self.google_client_id,
-            "GOOGLE_CLIENT_SECRET": self.google_client_secret,
+            "OIDC_CLIENT_ID": self.oidc_client_id,
+            "OIDC_METADATA_URL": self.oidc_metadata_url,
             "SESSION_SECRET": self.session_secret,
             "PAT_ENCRYPTION_KEY": self.pat_encryption_key,
             "PUBLIC_BASE_URL": self.public_base_url,

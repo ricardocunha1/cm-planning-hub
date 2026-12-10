@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 
 from test_auth_routes import FakeDb, make_settings
 
-ISSUER = "https://accounts.google.com"
+ISSUER = "https://auth.example.com/realms/test"
 CLIENT_ID = "client-id"
 KEY = RSAKey.generate_key(2048, parameters={"kid": "k1"})
 OTHER_KEY = RSAKey.generate_key(2048, parameters={"kid": "k1"})
@@ -38,7 +38,7 @@ def build(token_factory):
     """`token_factory(nonce)` returns the token endpoint response."""
     oauth = OAuth()
     real = oauth.register(
-        name="google",
+        name="oidc",
         client_id=CLIENT_ID,
         client_secret="client-secret",
         issuer=ISSUER,
@@ -112,12 +112,13 @@ def test_id_token_signed_with_another_key_is_rejected():
     assert db.users == {}
 
 
-def test_unverified_email_in_a_valid_token_is_rejected():
+def test_email_verified_false_in_a_valid_token_is_accepted():
     client, seen, db = build(
         lambda n: {"access_token": "at", "id_token": signed(claims(n, email_verified=False))}
     )
-    assert run(client, seen).headers["location"] == "/login?error=email_not_verified"
-    assert db.users == {}
+    assert run(client, seen).headers["location"] == "/"
+    assert len(db.users) == 1
+
 
 
 def test_token_response_without_id_token_is_rejected():

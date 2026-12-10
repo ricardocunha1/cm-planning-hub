@@ -1,5 +1,7 @@
 # OAuth Authentication (Google SSO) and per-user Azure DevOps PATs
 
+> **Superseded (Google part):** login now uses a generic OIDC provider (PKCE, optional client secret, scopes `openid email profile`, `OIDC_*` env vars, no `email_verified` check). Where this plan says Google / `GOOGLE_*`, read OIDC / `OIDC_*`. `specs/authentication.md` is the source of truth.
+
 Add Google OAuth/OIDC login to Planning Hub, show the signed-in user in the sidebar, let each user store Azure DevOps (ADO) Personal Access Tokens in a settings modal (encrypted at rest, never displayed), and prefill the creation modals from the stored PATs. Release Plan boards become owner-scoped.
 
 ## For Future Agents

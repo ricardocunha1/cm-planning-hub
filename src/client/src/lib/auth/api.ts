@@ -1,7 +1,7 @@
 import { getJson, postJson } from "../ado/api";
 import type { AuthUser } from "./types";
 
-/** Where the browser goes (full-page navigation) to start the Google sign-in. */
+/** Where the browser goes (full-page navigation) to start the sign-in. */
 export const LOGIN_URL = "/api/auth/login";
 
 /**

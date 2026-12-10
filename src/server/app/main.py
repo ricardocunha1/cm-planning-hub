@@ -33,7 +33,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     Starlette only runs this inside `with TestClient(app)`. The existing tests
     use `TestClient(app)` without `with`, so they never run it and need no DB.
 
-    It first refuses to start when authentication is enabled but the Google
+    It first refuses to start when authentication is enabled but the OIDC
     client or the session secret is missing (`Settings.auth_config_errors`).
 
     It also runs the MCP session manager. That can run only once per server

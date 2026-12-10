@@ -55,7 +55,7 @@ in `src/client/src/lib/tools.ts`):
   the SPA keeps the working state (validated sprint summary, simulation
   results, Release Plan board) and sends what each request needs. Every 422
   response is `{errors: [str]}`.
-- **Authentication**: Google SSO (OIDC, PKCE) run by the server; a signed
+- **Authentication**: OIDC login (authorization code + PKCE) run by the server; a signed
   session cookie holds only the user id; every `/api` route except
   `/api/health`, `/api/auth/*` and `/api/mcp` needs it, and state-changing
   requests need the `X-Requested-With` CSRF header. The SPA guards its routes
@@ -131,9 +131,9 @@ Python 3.12, FastAPI, pandas/NumPy, httpx.
 | Path | Purpose |
 | --- | --- |
 | `app/main.py` | App factory: mounts routers under `/api` and `/api/ado`, converts validation errors to `{errors}`. |
-| `app/config.py` | Settings from the environment (`ADO_ALLOWED_HOSTS`, `ADO_TIMEOUT_SECONDS`, `ADO_DESCRIPTION_MAX_CHARS`, `DB_*`, `MCP_ALLOWED_HOSTS`, `PUBLIC_BASE_URL`, `GOOGLE_*`, `SESSION_SECRET`, `PAT_ENCRYPTION_KEY`, `AUTH_*`). |
+| `app/config.py` | Settings from the environment (`ADO_ALLOWED_HOSTS`, `ADO_TIMEOUT_SECONDS`, `ADO_DESCRIPTION_MAX_CHARS`, `DB_*`, `MCP_ALLOWED_HOSTS`, `PUBLIC_BASE_URL`, `OIDC_*`, `SESSION_SECRET`, `PAT_ENCRYPTION_KEY`, `AUTH_*`). |
 | `app/schemas.py` | Pydantic request/response models — the API contract. |
-| `app/api/auth_routes.py`, `app/api/deps.py` | Google OIDC login/callback/me/logout; `require_user` and `require_csrf` dependencies. |
+| `app/api/auth_routes.py`, `app/api/deps.py` | OIDC login/callback/me/logout; `require_user` and `require_csrf` dependencies. |
 | `app/api/routes.py` | Monte Carlo: `GET /health`, `POST /validate`, `POST /simulate`. |
 | `app/api/ado_routes.py` | Azure DevOps proxy: `POST /ado/connect`, `/ado/backlog`, `/ado/sprint-history` (`pat` optional: falls back to the user's saved PAT). |
 | `app/api/settings_routes.py` | The user's saved ADO credentials: `/settings/ado-credentials` (list/create/update/delete; PAT encrypted, never returned). |

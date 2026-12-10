@@ -1,6 +1,6 @@
 """QA integration / end-to-end (marker `db`): the real app, built from the
 environment with authentication ENABLED, against a real PostgreSQL. Two users
-sign in through the (faked) Google OIDC callback and every call goes through
+sign in through the (faked) OIDC callback and every call goes through
 the real routes, session cookies, CSRF check and `require_user`.
 
 Covers plans/oauth-authentication.md Phase 3: board ownership, saved PATs and
@@ -70,8 +70,8 @@ def stack(clean_db, monkeypatch):
         "DB_NAME": url.database or "",
         "DB_MIGRATE_ON_STARTUP": "false",
         "AUTH_ENABLED": "true",
-        "GOOGLE_CLIENT_ID": "cid",
-        "GOOGLE_CLIENT_SECRET": "csecret",
+        "OIDC_CLIENT_ID": "cid",
+        "OIDC_METADATA_URL": "https://idp.example.com/.well-known/openid-configuration",
         "SESSION_SECRET": "s" * 32,
         "PAT_ENCRYPTION_KEY": KEY,
         "PUBLIC_BASE_URL": "http://localhost:8080",

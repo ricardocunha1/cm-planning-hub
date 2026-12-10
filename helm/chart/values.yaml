@@ -21,19 +21,25 @@ postgres:
     name: cm-planning-hub-db-secret
     usernameKey: username
     passwordKey: password
-# Google SSO (OIDC). Credentials come from an existing Secret that this chart does NOT create.
-# Register https://<public_http_address>/api/auth/callback as an authorized redirect URI, then:
+# OpenID Connect (OIDC) login. All OIDC settings come from an existing Secret that this chart does NOT create.
+# Register https://<public_http_address>/api/auth/callback as a redirect URI of the OIDC client, then:
 #   oc -n cm-planning-hub create secret generic cm-planning-hub-auth-secret \
-#     --from-literal=googleClientId=<id> --from-literal=googleClientSecret=<secret> \
+#     --from-literal=oidcMetadataUrl=<discovery document URL> \
+#     --from-literal=oidcClientId=<client id> \
+#     --from-literal=oidcScopes="openid email profile" \
 #     --from-literal=sessionSecret=$(openssl rand -hex 32) \
 #     --from-literal=patEncryptionKey=$(python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())")
+# oidcScopes is optional (default: openid email profile). The OIDC client can be public (PKCE), so
+# oidcClientSecret is optional too; add --from-literal=oidcClientSecret=<secret> for a confidential client.
 auth:
-  # Comma-separated e-mail domains allowed to sign in; empty = any verified Google account
+  # Comma-separated e-mail domains allowed to sign in; empty = any account accepted by the OIDC provider
   allowedEmailDomains: ""
   sessionMaxAgeSeconds: 28800
   secret:
     name: cm-planning-hub-auth-secret
-    googleClientIdKey: googleClientId
-    googleClientSecretKey: googleClientSecret
+    oidcMetadataUrlKey: oidcMetadataUrl
+    oidcClientIdKey: oidcClientId
+    oidcScopesKey: oidcScopes
+    oidcClientSecretKey: oidcClientSecret
     sessionSecretKey: sessionSecret
     patEncryptionKeyKey: patEncryptionKey

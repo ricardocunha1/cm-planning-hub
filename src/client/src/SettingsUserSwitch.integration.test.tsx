@@ -5,7 +5,7 @@ import { ToastProvider } from "./components/Toast";
 import type { AuthUser } from "./lib/auth/types";
 import { SettingsProvider, useSettings } from "./settingsStore";
 
-// The real AuthProvider can only change user through the Google login redirect, so the auth
+// The real AuthProvider can only change user through the login redirect, so the auth
 // hook is replaced by a controllable one; the settings store, API client and fetch path are real.
 const auth = vi.hoisted(() => ({ user: null as AuthUser | null }));
 vi.mock("./authStore", () => ({ useAuth: () => ({ user: auth.user }) }));

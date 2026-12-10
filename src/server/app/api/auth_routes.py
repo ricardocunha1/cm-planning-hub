@@ -52,7 +52,7 @@ async def login(
     settings: Settings = Depends(get_settings),
     oidc: Any = Depends(get_oidc_client),
 ):
-    """Start the login: redirect to Google. Any previous session is dropped
+    """Start the login: redirect to the OIDC provider. Any previous session is dropped
     first, so only the new `state`/`nonce`/PKCE verifier live in it."""
     _require_enabled(settings)
     request.session.clear()
@@ -68,7 +68,7 @@ async def callback(
     session: AsyncSession = Depends(get_session),
 ):
     """Finish the login: exchange the code (authlib checks `state`, PKCE, the
-    ID token signature, `iss`, `aud`, `exp` and `nonce`), require a verified
+    ID token signature, `iss`, `aud`, `exp` and `nonce`), require an
     email in an allowed domain, upsert the user and store only its id in a
     fresh session. Every failure redirects to `/login?error=<code>`."""
     _require_enabled(settings)

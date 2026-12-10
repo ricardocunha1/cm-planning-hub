@@ -207,22 +207,26 @@ The app is split into two tiers under `src/`:
   small registry (`src/client/src/lib/tools.ts`) that feeds both the
   sidebar and the home page.
 
-## Authentication (Google SSO)
+## Authentication (SSO)
 
-Sign-in uses **OAuth 2.0 / OpenID Connect with Google** (authorization-code
-flow with PKCE). Every page and `/api` route requires a signed-in user, except
-`/api/health`, `/api/auth/*` and `/api/mcp`.
+Sign-in uses **OpenID Connect (OIDC)**: the server runs the authorization-code
+flow with PKCE. The OIDC client can be public (no client secret). Every page and
+`/api` route requires a signed-in user, except `/api/health`, `/api/auth/*` and
+`/api/mcp`.
 
 Set these server variables (see `.env.example`; in Helm the credentials come
 from the Secret `cm-planning-hub-auth-secret`):
 
 | Variable | Meaning |
 | --- | --- |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | OAuth client credentials (required) |
+| `OIDC_METADATA_URL` | URL of the OIDC discovery document (`.well-known/openid-configuration`); required, no default |
+| `OIDC_CLIENT_ID` | OIDC client id (required) |
+| `OIDC_CLIENT_SECRET` | Optional; leave empty for a public (PKCE) client |
+| `OIDC_SCOPES` | Default `openid email profile` |
 | `SESSION_SECRET` | Cookie signing key, at least 32 characters, e.g. `openssl rand -hex 32` (required) |
 | `PAT_ENCRYPTION_KEY` | Fernet key that encrypts the Azure DevOps PATs stored per user, e.g. `python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` (required; changing it makes stored PATs unreadable) |
-| `PUBLIC_BASE_URL` | Public origin without trailing slash; builds the redirect URI and decides the `Secure` flag (required) |
-| `AUTH_ALLOWED_EMAIL_DOMAINS` | Optional comma-separated e-mail domains; empty = any verified Google account |
+| `PUBLIC_BASE_URL` | Public origin without trailing slash; builds the redirect URI (`<PUBLIC_BASE_URL>/api/auth/callback`, which must be registered as a redirect URI of the OIDC client) and decides the `Secure` flag (required) |
+| `AUTH_ALLOWED_EMAIL_DOMAINS` | Optional comma-separated e-mail domains; empty = any account accepted by the OIDC provider |
 | `SESSION_MAX_AGE_SECONDS` | Session lifetime, default 28800 (8 h) |
 | `AUTH_ENABLED` | `false` disables login (local development and tests only), default `true` |
 | `FORWARDED_ALLOW_IPS` | Proxies whose `X-Forwarded-*` headers uvicorn trusts |
@@ -269,7 +273,9 @@ Create the auth Secret as well (see **Authentication**):
 
 ```bash
 oc -n cm-planning-hub create secret generic cm-planning-hub-auth-secret \
-  --from-literal=googleClientId=<id> --from-literal=googleClientSecret=<secret> \
+  --from-literal=oidcMetadataUrl=<discovery document URL> \
+  --from-literal=oidcClientId=<client id> \
+  --from-literal=oidcScopes="<scopes>" \
   --from-literal=sessionSecret=<sessionSecret> \
   --from-literal=patEncryptionKey=<fernetKey>
 ```

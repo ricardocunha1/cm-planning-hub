@@ -9,7 +9,7 @@ from app.config import Settings
 from app.models import User
 from app.services.auth import (
     AuthError,
-    GoogleProfile,
+    OidcProfile,
     callback_url,
     profile_from_claims,
     upsert_user,
@@ -18,7 +18,6 @@ from app.services.auth import (
 CLAIMS = {
     "sub": "1234",
     "email": "Ana@Example.com",
-    "email_verified": True,
     "name": "Ana Silva",
     "picture": "https://example.com/a.png",
 }
@@ -26,7 +25,7 @@ CLAIMS = {
 
 def test_profile_from_valid_claims():
     profile = profile_from_claims(CLAIMS, ())
-    assert profile == GoogleProfile(sub="1234", email="Ana@Example.com", name="Ana Silva", picture_url="https://example.com/a.png")
+    assert profile == OidcProfile(sub="1234", email="Ana@Example.com", name="Ana Silva", picture_url="https://example.com/a.png")
 
 
 def test_name_falls_back_to_email_and_picture_to_none():
@@ -35,18 +34,15 @@ def test_name_falls_back_to_email_and_picture_to_none():
     assert profile.picture_url is None
 
 
-@pytest.mark.parametrize("verified", [False, None, "true", 1])
-def test_unverified_email_is_rejected(verified):
-    with pytest.raises(AuthError) as info:
-        profile_from_claims({**CLAIMS, "email_verified": verified}, ())
-    assert info.value.code == "email_not_verified"
-
-
-def test_missing_email_verified_claim_is_rejected():
+def test_email_verified_claim_is_not_required():
     claims = {k: v for k, v in CLAIMS.items() if k != "email_verified"}
-    with pytest.raises(AuthError) as info:
-        profile_from_claims(claims, ())
-    assert info.value.code == "email_not_verified"
+    assert profile_from_claims(claims, ()).email == "Ana@Example.com"
+    assert profile_from_claims({**claims, "email_verified": False}, ()).sub == "1234"
+
+
+def test_name_falls_back_to_preferred_username_then_email():
+    claims = {**CLAIMS, "name": None, "preferred_username": " ana.silva "}
+    assert profile_from_claims(claims, ()).name == "ana.silva"
 
 
 @pytest.mark.parametrize("override", [{"sub": ""}, {"sub": None}, {"email": None}, {"email": "no-at-sign"}])
@@ -100,7 +96,7 @@ class FakeSession:
 def test_upsert_user_inserts_or_updates_by_sub_and_commits():
     row = User(id=5, sub="1234", email="ana@example.com", name="Ana", picture_url=None, last_login_at=datetime.now(timezone.utc))
     session = FakeSession(row)
-    profile = GoogleProfile(sub="1234", email="ana@example.com", name="Ana", picture_url=None)
+    profile = OidcProfile(sub="1234", email="ana@example.com", name="Ana", picture_url=None)
 
     user = asyncio.run(upsert_user(session, profile))
 
@@ -112,3 +108,17 @@ def test_upsert_user_inserts_or_updates_by_sub_and_commits():
     assert "RETURNING" in sql
     # created_at is left alone on conflict
     assert "created_at=" not in sql.replace(" = ", "=")
+
+
+def test_oauth_client_is_public_without_a_secret_and_confidential_with_one():
+    from app.services.auth import build_oidc_client
+
+    base = dict(ado_allowed_hosts=("dev.azure.com",), ado_timeout_seconds=5.0, oidc_client_id="env-auth")
+    public = build_oidc_client(Settings(**base))
+    assert public.client_kwargs["token_endpoint_auth_method"] == "none"
+    assert public.client_secret is None
+    assert public.client_kwargs["code_challenge_method"] == "S256"
+    confidential = build_oidc_client(Settings(**base, oidc_client_secret="s3"))
+    assert "token_endpoint_auth_method" not in confidential.client_kwargs
+    assert confidential.client_secret == "s3"
+

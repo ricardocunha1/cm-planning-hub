@@ -1,8 +1,21 @@
-# Authentication (Google SSO)
+# Authentication (OIDC)
 
 ## Goal
-Only signed-in users can use the hub. Sign-in is Google OpenID Connect; the
-server runs the flow and keeps a signed session cookie.
+Only signed-in users can use the hub. Sign-in is an OpenID Connect (OIDC) login;
+the server runs the flow and keeps a signed session cookie. The OIDC client can
+be a public client: it uses the authorization-code flow with PKCE (S256) and no
+client secret. The redirect URI `<PUBLIC_BASE_URL>/api/auth/callback` must be
+registered in the OIDC client.
+
+## Configuration (environment)
+- `OIDC_METADATA_URL` (required when authentication is enabled; no default): the OIDC
+  discovery document (`.well-known/openid-configuration`).
+- `OIDC_CLIENT_ID` (required when authentication is enabled).
+- `OIDC_CLIENT_SECRET` (optional; empty = public client, no client authentication
+  at the token endpoint).
+- `OIDC_SCOPES` (default `openid email profile`).
+- `SESSION_SECRET` and `PUBLIC_BASE_URL` are required as before; startup fails
+  with a clear message when a required one is missing.
 
 ## Behaviour
 - **Login page** (`/login`, public): heading "CM Planning Hub" with the Critical
@@ -17,14 +30,15 @@ server runs the flow and keeps a signed session cookie.
   collapsed the name stays available as tooltip / screen-reader text.
 
 ## Server contract
-- `GET /api/auth/login` -> 302 to Google (PKCE S256, `state`, `nonce`).
+- `GET /api/auth/login` -> 302 to the OIDC provider (PKCE S256, `state`, `nonce`).
 - `GET /api/auth/callback` -> 302 to `/`; failure -> 302 to `/login?error=<code>`
-  with `state_mismatch`, `access_denied`, `email_not_verified`,
+  with `state_mismatch`, `access_denied`,
   `domain_not_allowed`, `invalid_claims` or `login_failed`.
 - `GET /api/auth/me` -> `{id, name, email, pictureUrl|null}`; 401 `{errors:[str]}` without session.
 - `POST /api/auth/logout` -> 204.
-- ID token: signature, `iss`, `aud`, `exp`, `nonce` verified; `email_verified` must be `true`;
-  optional e-mail domain allowlist (`AUTH_ALLOWED_EMAIL_DOMAINS`).
+- ID token: signature, `iss`, `aud`, `exp`, `nonce` verified; only `sub` and `email` are required (`invalid_claims`
+  otherwise; `email_verified` is not checked). The display name is `name`, then
+  `preferred_username`, then the e-mail; the picture is optional. Optional e-mail domain allowlist (`AUTH_ALLOWED_EMAIL_DOMAINS`).
 - Session cookie: signed, holds only `user_id`, HttpOnly, SameSite=Lax, `Secure`
   over https, cleared at login start, on failure and on logout.
 - CSRF: POST/PUT/PATCH/DELETE need header `X-Requested-With: planning-hub`

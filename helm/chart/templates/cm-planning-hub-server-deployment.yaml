@@ -36,16 +36,30 @@ spec:
             # The server is reachable only through its ClusterIP Service / ingress.
             - name: FORWARDED_ALLOW_IPS
               value: "*"
-            - name: GOOGLE_CLIENT_ID
+            - name: OIDC_METADATA_URL
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.auth.secret.name }}
-                  key: {{ .Values.auth.secret.googleClientIdKey }}
-            - name: GOOGLE_CLIENT_SECRET
+                  key: {{ .Values.auth.secret.oidcMetadataUrlKey }}
+            - name: OIDC_CLIENT_ID
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.auth.secret.name }}
-                  key: {{ .Values.auth.secret.googleClientSecretKey }}
+                  key: {{ .Values.auth.secret.oidcClientIdKey }}
+            # Optional: the server default (openid email profile) applies when the key is absent.
+            - name: OIDC_SCOPES
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.auth.secret.name }}
+                  key: {{ .Values.auth.secret.oidcScopesKey }}
+                  optional: true
+            # Public client (PKCE): the secret is optional.
+            - name: OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.auth.secret.name }}
+                  key: {{ .Values.auth.secret.oidcClientSecretKey }}
+                  optional: true
             - name: SESSION_SECRET
               valueFrom:
                 secretKeyRef:
