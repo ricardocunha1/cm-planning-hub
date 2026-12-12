@@ -71,6 +71,7 @@ class Store:
     def __init__(self) -> None:
         self.rows: dict[int, PlanDetail] = {}
         self.writes = 0
+        self.owners: list[int | None] = []
 
     def add(self, state: dict[str, Any], *, name: str = "Stored", kind: str = "cloud", project: str = PROJECT_NAME) -> int:
         plan_id = len(self.rows) + 1
@@ -80,15 +81,18 @@ class Store:
         )
         return plan_id
 
-    async def create_plan(self, session, name, project_type, project_name, state):
+    async def create_plan(self, session, name, project_type, project_name, state, owner_id=None):
+        self.owners.append(owner_id)
         self.writes += 1
         plan_id = self.add(state, name=name.strip(), kind=project_type, project=project_name.strip())
         return self.rows[plan_id]
 
-    async def get_plan(self, session, plan_id):
+    async def get_plan(self, session, plan_id, owner_id=None):
+        self.owners.append(owner_id)
         return self.rows.get(plan_id)
 
-    async def update_plan(self, session, plan_id, name, state):
+    async def update_plan(self, session, plan_id, name, state, owner_id=None):
+        self.owners.append(owner_id)
         if plan_id not in self.rows:
             return None
         self.writes += 1
@@ -631,7 +635,7 @@ def test_unexpected_errors_are_generic_and_logged(caplog):
 
 
 def test_list_items_have_id_and_board_url_and_no_board_from_the_service(monkeypatch):
-    async def fake_list(session, page):
+    async def fake_list(session, page, owner_id=None):
         now = datetime(2026, 1, 1, tzinfo=timezone.utc)
         detail = PlanDetail(id=7, name="P", projectType="cloud", projectName="Proj", createdAt=now, updatedAt=now, state={})
         return [PlanSummary(**detail.model_dump(exclude={"state"}))], 1
@@ -740,3 +744,39 @@ def test_update_description_tells_the_agent_to_drop_stale_assignments():
     text = tools_by_name()["update_release_plan"].description
     assert "drop the assignments of Features that left the backlog" in text
     assert "unknown Feature ids" in text
+
+
+def test_tools_pass_the_current_user_as_owner(store):
+    with deps.bind_user(42), use():
+        plan_id = ok("create_release_plan", create_args())["id"]
+        ok("get_release_plan", {"planId": plan_id})
+        ok("update_release_plan", update_args(plan_id))
+    assert store.owners and set(store.owners) == {42}
+
+
+def test_tools_use_no_owner_without_a_bound_user(store):
+    with use():
+        ok("create_release_plan", create_args())
+    assert store.owners == [None]
+
+
+def test_list_passes_the_current_user(monkeypatch):
+    seen: list[int | None] = []
+
+    async def fake_list(session, page, owner_id=None):
+        seen.append(owner_id)
+        return [], 0
+
+    monkeypatch.setattr(plan_tools.plans, "list_plans", fake_list)
+    with deps.override_providers(session=_fake_session), deps.bind_user(7):
+        ok("list_release_plans", {})
+    assert seen == [7]
+
+
+def test_a_plan_not_visible_to_the_caller_looks_like_not_found(store, monkeypatch):
+    async def invisible(session, plan_id, owner_id=None):
+        return None
+
+    monkeypatch.setattr(plan_tools.plans, "get_plan", invisible)
+    with deps.bind_user(3):
+        assert "not found" in failure("get_release_plan", {"planId": 1}).lower()

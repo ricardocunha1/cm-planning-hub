@@ -20,6 +20,16 @@ server {
         proxy_read_timeout 600s;
     }
 
+    # OAuth protected resource metadata (RFC 9728) for the MCP endpoint lives
+    # at the host root; the prefix covers it and its /api/mcp suffix variant.
+    location /.well-known/oauth-protected-resource {
+        proxy_pass ${API_UPSTREAM};
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
     # Vite's hashed bundles never change under the same name.
     location /assets/ {
         expires 1y;

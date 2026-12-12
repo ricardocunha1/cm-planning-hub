@@ -50,6 +50,10 @@ class Settings:
     never from a request). `pat_encryption_key` is the Fernet key of the stored
     Azure DevOps PATs (required when auth is enabled). `auth_allowed_email_domains` empty means any
     authenticated OIDC account may sign in.
+
+    The MCP endpoint requires an OIDC access token when `auth_enabled`
+    (specs/mcp_server.md). `mcp_oidc_audience` (optional) is the `aud` it must
+    carry; empty means `OIDC_CLIENT_ID` (`aud`, `azp` or `client_id`).
     """
 
     ado_allowed_hosts: tuple[str, ...]
@@ -67,6 +71,7 @@ class Settings:
     oidc_client_id: str = ""
     oidc_client_secret: str = field(default="", repr=False)
     oidc_scopes: str = DEFAULT_OIDC_SCOPES
+    mcp_oidc_audience: str = ""
     session_secret: str = field(default="", repr=False)
     pat_encryption_key: str = field(default="", repr=False)
     auth_enabled: bool = True
@@ -100,6 +105,7 @@ class Settings:
             oidc_client_id=(env.get("OIDC_CLIENT_ID") or "").strip(),
             oidc_client_secret=(env.get("OIDC_CLIENT_SECRET") or "").strip(),
             oidc_scopes=" ".join((env.get("OIDC_SCOPES") or "").split()) or DEFAULT_OIDC_SCOPES,
+            mcp_oidc_audience=(env.get("MCP_OIDC_AUDIENCE") or "").strip(),
             session_secret=env.get("SESSION_SECRET") or "",
             pat_encryption_key=(env.get("PAT_ENCRYPTION_KEY") or "").strip(),
             auth_enabled=_parse_bool(env.get("AUTH_ENABLED"), True, "AUTH_ENABLED"),

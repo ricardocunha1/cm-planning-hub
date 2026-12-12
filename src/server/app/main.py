@@ -19,6 +19,7 @@ from app.api.routes import public_router, router
 from app.api.settings_routes import router as settings_router
 from app.config import Settings, get_settings
 from app.db import dispose_engine, migrate_to_head, wait_for_database
+from app.mcp_server.auth import METADATA_PATH, MCP_RESOURCE_PATH, McpAuthMiddleware, protected_resource_metadata
 from app.mcp_server.server import MCP_PATH, create_mcp_app, create_mcp_server
 
 logger = logging.getLogger(__name__)
@@ -58,7 +59,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 class McpEndpoint:
-    """Hand `/api/mcp` to the MCP ASGI app of the running lifespan. An exact
+    """Hand `/api/mcp` to the MCP ASGI app of the running lifespan, behind
+    `McpAuthMiddleware` (bearer token; open when `AUTH_ENABLED` is false). An exact
     route (not a mount) so the path is served without a trailing-slash
     redirect. A class, because Starlette wraps plain functions as request
     handlers (GET only) instead of treating them as ASGI apps."""
@@ -69,7 +71,7 @@ class McpEndpoint:
             response = JSONResponse(status_code=503, content={"errors": ["The MCP endpoint is not running."]})
             await response(scope, receive, send)
             return
-        await mcp_app(scope, receive, send)
+        await McpAuthMiddleware(mcp_app)(scope, receive, send)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -124,6 +126,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(plan_router, prefix="/api/plan", dependencies=protected)
     app.include_router(settings_router, prefix="/api/settings/ado-credentials", dependencies=protected)
     app.router.routes.append(Route(MCP_PATH, endpoint=McpEndpoint()))
+
+    # /.well-known/oauth-protected-resource
+    app.router.routes.append(Route(METADATA_PATH, endpoint=protected_resource_metadata, methods=["GET", "OPTIONS"]))
     return app
 
 

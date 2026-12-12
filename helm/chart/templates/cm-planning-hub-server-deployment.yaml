@@ -53,6 +53,13 @@ spec:
                   name: {{ .Values.auth.secret.name }}
                   key: {{ .Values.auth.secret.oidcScopesKey }}
                   optional: true
+            # Optional: the audience of MCP bearer tokens; defaults to OIDC_CLIENT_ID.
+            - name: MCP_OIDC_AUDIENCE
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.auth.secret.name }}
+                  key: {{ .Values.auth.secret.oidcMcpAudienceKey }}
+                  optional: true
             # Public client (PKCE): the secret is optional.
             - name: OIDC_CLIENT_SECRET
               valueFrom:

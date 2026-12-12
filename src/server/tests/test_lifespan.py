@@ -1,6 +1,8 @@
 """Startup/shutdown behaviour of the app. No database needed: the app is
 started with `with TestClient(app)`, which (unlike the plain `TestClient(app)`
 used elsewhere) runs the lifespan."""
+from types import SimpleNamespace
+
 import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
@@ -105,7 +107,7 @@ def test_lifespan_starts_with_auth_fully_configured(env):
         assert client.get("/api/health").status_code == 200
 
 
-def test_mcp_stays_open_when_auth_is_enabled(env):
+def _enable_auth(env) -> None:
     env.setenv("DB_MIGRATE_ON_STARTUP", "false")
     env.setenv("AUTH_ENABLED", "true")
     env.setenv("OIDC_CLIENT_ID", "env-auth")
@@ -113,10 +115,47 @@ def test_mcp_stays_open_when_auth_is_enabled(env):
     env.setenv("SESSION_SECRET", "s" * 32)
     env.setenv("PAT_ENCRYPTION_KEY", Fernet.generate_key().decode())
     env.setenv("PUBLIC_BASE_URL", "http://localhost:8080")
+
+
+def test_mcp_requires_a_bearer_token_when_auth_is_enabled(env):
+    _enable_auth(env)
     with TestClient(app, base_url="http://localhost") as client:
         response = client.post("/api/mcp", json=MCP_INITIALIZE, headers=MCP_HEADERS, follow_redirects=False)
+    assert response.status_code == 401
+    assert response.headers["www-authenticate"] == (
+        'Bearer resource_metadata="http://localhost:8080/.well-known/oauth-protected-resource"'
+    )
+    assert response.json() == {"errors": ["Authentication required."]}
+    assert "set-cookie" not in response.headers
+
+
+def test_mcp_accepts_a_verified_bearer_token_when_auth_is_enabled(env):
+    from app.mcp_server import deps
+
+    class AcceptAll:
+        async def verify(self, token):
+            return {"sub": "u1", "email": "a@b.c"}
+
+    async def upsert(session, profile):
+        return SimpleNamespace(id=5)
+
+    _enable_auth(env)
+    env.setattr("app.mcp_server.auth.upsert_user", upsert)
+    env.setattr(deps, "_session_provider", lambda: _NullSession())
+    headers = {**MCP_HEADERS, "Authorization": "Bearer t"}
+    with deps.override_providers(verifier=lambda settings: AcceptAll()):
+        with TestClient(app, base_url="http://localhost") as client:
+            response = client.post("/api/mcp", json=MCP_INITIALIZE, headers=headers, follow_redirects=False)
     assert response.status_code == 200
     assert "set-cookie" not in response.headers
+
+
+class _NullSession:
+    async def __aenter__(self):
+        return object()
+
+    async def __aexit__(self, *exc):
+        return False
 
 
 def test_lifespan_refuses_to_start_with_an_invalid_pat_encryption_key(env):
