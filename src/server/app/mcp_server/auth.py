@@ -39,7 +39,8 @@ FetchJson = Callable[[str, str | None], Awaitable[dict[str, Any]]]
 
 class McpAuthError(Exception):
     """A rejected request: `status` 401 (`invalid_token` for a presented but
-    bad token, else None) or 403."""
+    bad token, else None) or 403. `message` is the generic text sent to the
+    client."""
 
     def __init__(self, status: int, message: str, error: str | None = "invalid_token") -> None:
         super().__init__(message)
@@ -77,15 +78,16 @@ def resource_metadata_url(settings: Settings) -> str:
 def audience_matches(claims: Mapping[str, Any], settings: Settings) -> bool:
     """The audience rule. With `MCP_OIDC_AUDIENCE` set, `aud` (a string or a
     list) must contain it. Otherwise `aud` must contain the MCP resource URL
-    (`resource_url`, the RFC 8707 audience of MCP clients) or `OIDC_CLIENT_ID`,
-    or `azp` or `client_id` must equal `OIDC_CLIENT_ID`."""
+    (`resource_url`, the RFC 8707 audience of MCP clients) or the client id, or
+    `azp` or `client_id` must equal the client id. The client id is
+    `MCP_OIDC_CLIENT_ID` when set, else `OIDC_CLIENT_ID`."""
     aud = claims.get("aud")
     audiences = [aud] if isinstance(aud, str) else [a for a in aud if isinstance(a, str)] if isinstance(aud, list) else []
     if settings.mcp_oidc_audience:
         return settings.mcp_oidc_audience in audiences
     if settings.public_base_url and resource_url(settings) in audiences:
         return True
-    client_id = settings.oidc_client_id
+    client_id = settings.mcp_oidc_client_id or settings.oidc_client_id
     return bool(client_id) and (
         client_id in audiences or claims.get("azp") == client_id or claims.get("client_id") == client_id
     )
@@ -160,7 +162,8 @@ class TokenVerifier:
         return keys[0] if len(keys) == 1 else None
 
     async def verify(self, token: str) -> dict[str, Any]:
-        """The validated claims of `token`.
+        """The validated claims of `token`. The token `iss` must equal
+        `MCP_OIDC_ISSUER` when set, else the discovery document's `issuer`.
 
         Raises:
             McpAuthError: 401 for any invalid token (the reason is generic on
@@ -176,18 +179,16 @@ class TokenVerifier:
                 jwk = self._find_key(await self._keys(force=True), header.get("kid"))
             if jwk is None:
                 raise McpAuthError(401, "Unknown signing key.")
-            issuer = (await self._metadata_doc()).get("issuer")
-            if not isinstance(issuer, str) or not issuer:
-                raise ValueError("The provider publishes no issuer.")
+            expected = self._settings.mcp_oidc_issuer or await self.issuer()
             claims = self._jwt.decode(
                 token,
                 JsonWebKey.import_key(jwk),
-                claims_options={"iss": {"essential": True, "value": issuer}, "exp": {"essential": True}},
+                claims_options={"iss": {"essential": True, "value": expected}, "exp": {"essential": True}},
             )
             claims.validate(now=int(self._clock()), leeway=CLOCK_LEEWAY_SECONDS)
         except McpAuthError:
             raise
-        except Exception:
+        except Exception as exc:
             raise McpAuthError(401, "Invalid token.") from None
         result = dict(claims)
         if not audience_matches(result, self._settings):
@@ -207,7 +208,7 @@ class TokenVerifier:
             if not isinstance(endpoint, str) or not endpoint:
                 raise ValueError("The provider publishes no userinfo_endpoint.")
             info = await self._fetch(endpoint, token)
-        except Exception:
+        except Exception as exc:
             raise McpAuthError(401, "Could not read the user profile.") from None
         self._userinfo = {k: v for k, v in self._userinfo.items() if now - v[0] <= USERINFO_CACHE_SECONDS}
         self._userinfo[key] = (now, info)
@@ -321,6 +322,7 @@ async def protected_resource_metadata(request: Request) -> Response:
     Public (no session, no CSRF), CORS-open and cacheable for 5 minutes. 404
     when `AUTH_ENABLED` is false; 503 `{errors: [str]}` when the provider's
     metadata cannot be fetched (not cached, so it recovers on its own).
+    `scopes_supported` is added only when `MCP_OIDC_SCOPES` is set.
     """
     if request.method == "OPTIONS":
         return Response(status_code=204, headers=CORS_HEADERS)
@@ -336,12 +338,15 @@ async def protected_resource_metadata(request: Request) -> Response:
             content={"errors": ["The identity provider's metadata is not available."]},
             headers={**CORS_HEADERS, "Cache-Control": "no-store"},
         )
+    document: dict[str, Any] = {
+        "resource": resource_url(settings),
+        "authorization_servers": [issuer],
+        "bearer_methods_supported": ["header"],
+        "resource_name": "Planning Hub Release Plan",
+    }
+    if settings.mcp_oidc_scopes:
+        document["scopes_supported"] = settings.mcp_oidc_scopes.split()
     return JSONResponse(
-        content={
-            "resource": resource_url(settings),
-            "authorization_servers": [issuer],
-            "bearer_methods_supported": ["header"],
-            "resource_name": "Planning Hub Release Plan",
-        },
+        content=document,
         headers={**CORS_HEADERS, "Cache-Control": "public, max-age=300"},
     )

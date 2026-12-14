@@ -109,6 +109,19 @@ def test_wrong_issuer_is_rejected():
     assert rejected(sign({"iss": "https://evil.example.com"})).status == 401
 
 
+def test_custom_issuer_is_accepted_when_configured():
+    assert verify(sign({"iss": "AuthPortal"}), mcp_oidc_issuer="AuthPortal")["iss"] == "AuthPortal"
+
+
+def test_custom_issuer_replaces_the_discovery_issuer():
+    assert rejected(sign({"iss": "other"}), mcp_oidc_issuer="AuthPortal").status == 401
+    assert rejected(sign(), mcp_oidc_issuer="AuthPortal").status == 401
+
+
+def test_custom_issuer_is_rejected_by_default():
+    assert rejected(sign({"iss": "AuthPortal"})).status == 401
+
+
 def test_missing_exp_is_rejected():
     token = jwt.encode({"alg": "RS256", "kid": "k1"}, {"iss": ISSUER, "sub": "u", "aud": CLIENT_ID}, KEY).decode()
     assert rejected(token).status == 401
@@ -200,6 +213,20 @@ def test_unreachable_provider_is_a_401():
 )
 def test_audience_rule(claims, configured, expected):
     assert audience_matches(claims, settings(mcp_oidc_audience=configured, public_base_url=BASE)) is expected
+
+
+def test_mcp_client_id_replaces_the_web_client_id_in_the_audience_rule():
+    s = settings(mcp_oidc_client_id="mcp-client")
+    assert audience_matches({"aud": "mcp-client"}, s) is True
+    assert audience_matches({"aud": "x", "azp": "mcp-client"}, s) is True
+    assert audience_matches({"aud": "x", "client_id": "mcp-client"}, s) is True
+    assert audience_matches({"aud": CLIENT_ID, "azp": CLIENT_ID}, s) is False
+
+
+def test_mcp_client_id_does_not_override_the_configured_audience():
+    s = settings(mcp_oidc_client_id="mcp-client", mcp_oidc_audience="api://mcp")
+    assert audience_matches({"aud": "mcp-client"}, s) is False
+    assert audience_matches({"aud": "api://mcp"}, s) is True
 
 
 def test_resource_audience_needs_a_public_base_url():
@@ -454,6 +481,15 @@ def test_metadata_document(monkeypatch):
     assert "max-age" in response.headers["cache-control"]
 
 
+def test_metadata_advertises_mcp_scopes(monkeypatch):
+    response = call_metadata(monkeypatch, mcp_oidc_scopes="api://mcp/access offline_access")
+    assert json.loads(response.body)["scopes_supported"] == ["api://mcp/access", "offline_access"]
+
+
+def test_metadata_omits_scopes_when_unset(monkeypatch):
+    assert "scopes_supported" not in json.loads(call_metadata(monkeypatch).body)
+
+
 def test_metadata_options_is_a_cors_preflight(monkeypatch):
     response = call_metadata(monkeypatch, method="OPTIONS")
     assert response.status_code == 204 and "GET" in response.headers["access-control-allow-methods"]
@@ -482,3 +518,4 @@ def test_app_registers_the_three_metadata_paths():
         "/api/.well-known/oauth-protected-resource",
     ):
         assert {"GET", "OPTIONS"} <= routes[path]
+
