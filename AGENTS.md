@@ -80,8 +80,7 @@ in `src/client/src/lib/tools.ts`):
   Host headers come from `MCP_ALLOWED_HOSTS`; board links use
   `PUBLIC_BASE_URL`. Clients discover the login through RFC 9728 metadata
   served unauthenticated at the host root, `GET
-  /.well-known/oauth-protected-resource/api/mcp` (also without suffix and under
-  `/api`; the 401 `WWW-Authenticate` points to it; only when `AUTH_ENABLED`).
+  /.well-known/oauth-protected-resource`.
   See `specs/mcp_server.md`.
 - A diagram is also available in `docs/architecture.png`.
 

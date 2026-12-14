@@ -509,14 +509,11 @@ def test_metadata_is_503_when_the_provider_is_down(monkeypatch):
     assert response.headers["cache-control"] == "no-store"
 
 
-def test_app_registers_the_three_metadata_paths():
+def test_app_registers_only_the_root_metadata_path():
     from app.main import create_app
 
     routes = {r.path: r.methods for r in create_app(settings()).router.routes if hasattr(r, "methods") and r.methods}
-    for path in (
-        "/.well-known/oauth-protected-resource/api/mcp",
-        "/.well-known/oauth-protected-resource",
-        "/api/.well-known/oauth-protected-resource",
-    ):
-        assert {"GET", "OPTIONS"} <= routes[path]
+    assert {"GET", "OPTIONS"} <= routes["/.well-known/oauth-protected-resource"]
+    assert "/.well-known/oauth-protected-resource/api/mcp" not in routes
+    assert "/api/.well-known/oauth-protected-resource" not in routes
 

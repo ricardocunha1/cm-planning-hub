@@ -75,16 +75,20 @@ async def callback(
     try:
         token = await oidc.authorize_access_token(request)
 
-        # Fetch userinfo from the OIDC provider using the access token.
-        # We need this to get the name and email of the user.
-        endpoint_info = await oidc.userinfo(token=token)
+        # Enrich name/email from the provider's userinfo endpoint; best effort,
+        # the ID token claims are used when it is missing or unavailable.
+        try:
+            endpoint_info = await oidc.userinfo(token=token)
+        except Exception:
+            logger.warning("Could not fetch OIDC userinfo; using ID token claims", exc_info=True)
+            endpoint_info = {}
 
         claims = dict(token.get("userinfo") or {})
         for key in ("email", "name"):
             if endpoint_info.get(key):
                 claims[key] = endpoint_info[key]
         token["userinfo"] = claims
-        
+
         profile = profile_from_claims(claims, settings.auth_allowed_email_domains)
         user = await upsert_user(session, profile)
     except AuthError as exc:

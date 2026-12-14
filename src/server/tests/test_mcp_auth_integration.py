@@ -210,11 +210,7 @@ def test_users_see_own_and_unowned_plans_but_not_others(db_running):
 
 ISSUER = "https://idp.example.com/realms/Planning/"  # trailing slash: must be kept exactly
 ROOT = "http://localhost/.well-known/oauth-protected-resource"
-META_PATHS = (
-    "/.well-known/oauth-protected-resource/api/mcp",
-    "/.well-known/oauth-protected-resource",
-    "/api/.well-known/oauth-protected-resource",
-)
+META_PATHS = ("/.well-known/oauth-protected-resource",)
 
 
 class IssuerStub(StubVerifier):
