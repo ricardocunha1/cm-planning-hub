@@ -2,4 +2,4 @@ apiVersion: v2
 name: cm-planning-hub
 description: A Helm chart to deploy the Planning Hub in a k8s cluster
 type: application
-version: 0.3.0
+version: 0.4.0
