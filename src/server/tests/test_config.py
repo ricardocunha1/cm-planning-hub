@@ -203,6 +203,22 @@ def test_auth_settings_are_read_from_the_environment():
     assert settings.session_max_age_seconds == 60
 
 
+def test_mcp_oidc_settings_default_to_empty():
+    settings = Settings.from_env({"OIDC_SCOPES": "openid email"})
+    assert (settings.mcp_oidc_client_id, settings.mcp_oidc_scopes) == ("", "")
+
+
+def test_mcp_oidc_settings_are_read_and_normalized():
+    settings = Settings.from_env({"MCP_OIDC_CLIENT_ID": " mcp-id ", "MCP_OIDC_SCOPES": " api://x/a   offline_access "})
+    assert settings.mcp_oidc_client_id == "mcp-id"
+    assert settings.mcp_oidc_scopes == "api://x/a offline_access"
+
+
+def test_mcp_oidc_issuer_defaults_to_empty_and_is_trimmed():
+    assert Settings.from_env({}).mcp_oidc_issuer == ""
+    assert Settings.from_env({"MCP_OIDC_ISSUER": " AuthPortal "}).mcp_oidc_issuer == "AuthPortal"
+
+
 @pytest.mark.parametrize("raw", ["abc", "0", "-1", ""])
 def test_invalid_session_max_age_falls_back_to_default(raw):
     assert Settings.from_env({"SESSION_MAX_AGE_SECONDS": raw}).session_max_age_seconds == DEFAULT_SESSION_MAX_AGE_SECONDS

@@ -219,7 +219,7 @@ async def list_release_plans(page: int = 1) -> dict[str, Any]:
     if page < 1:
         raise ToolError(PAGE_INVALID)
     async with deps.db_session() as session:
-        items, total = await plans.list_plans(session, page)
+        items, total = await plans.list_plans(session, page, deps.current_user_id())
     return {
         "items": [_summary_result(item) for item in items],
         "total": total,
@@ -231,7 +231,7 @@ async def list_release_plans(page: int = 1) -> dict[str, Any]:
 @guarded()
 async def get_release_plan(planId: int) -> dict[str, Any]:
     async with deps.db_session() as session:
-        plan = await plans.get_plan(session, planId)
+        plan = await plans.get_plan(session, planId, deps.current_user_id())
     if plan is None:
         raise _not_found(planId)
     return {**plan.model_dump(by_alias=True, mode="json"), "boardUrl": _board_url(plan.id)}
@@ -291,7 +291,7 @@ async def create_release_plan(
     board = await _hydrated_board(name.strip(), secret, parsed.decisions.connection.model_dump(), parsed.decisions)
     source = board["source"]
     async with deps.db_session() as session:
-        plan = await plans.create_plan(session, name, source["kind"], source["project"], board)
+        plan = await plans.create_plan(session, name, source["kind"], source["project"], board, deps.current_user_id())
     return _summary_result(plan)
 
 
@@ -342,7 +342,7 @@ async def update_release_plan(
         raise ToolError(error_text(errors))
     decisions, pat = parsed.decisions, secret
     async with deps.db_session() as session:
-        stored = await plans.get_plan(session, planId)
+        stored = await plans.get_plan(session, planId, deps.current_user_id())
     if stored is None:
         raise _not_found(planId)
     connection = _stored_connection(stored)
@@ -356,7 +356,7 @@ async def update_release_plan(
             f"The plan's project cannot be changed (stored: {stored.project_type} · {stored.project_name})."
         )
     async with deps.db_session() as session:
-        updated = await plans.update_plan(session, planId, final_name, board)
+        updated = await plans.update_plan(session, planId, final_name, board, deps.current_user_id())
     if updated is None:
         raise _not_found(planId)
     return _summary_result(updated)

@@ -53,6 +53,34 @@ spec:
                   name: {{ .Values.auth.secret.name }}
                   key: {{ .Values.auth.secret.oidcScopesKey }}
                   optional: true
+            # Optional: the audience of MCP bearer tokens; defaults to OIDC_CLIENT_ID.
+            - name: MCP_OIDC_AUDIENCE
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.auth.secret.name }}
+                  key: {{ .Values.auth.secret.oidcMcpAudienceKey }}
+                  optional: true
+            # Optional: the `iss` MCP access tokens carry, when it differs from the provider's published issuer.
+            - name: MCP_OIDC_ISSUER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.auth.secret.name }}
+                  key: {{ .Values.auth.secret.oidcMcpIssuerKey }}
+                  optional: true
+            # Optional: client id of the MCP login; defaults to OIDC_CLIENT_ID.
+            - name: MCP_OIDC_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.auth.secret.name }}
+                  key: {{ .Values.auth.secret.oidcMcpClientIdKey }}
+                  optional: true
+            # Optional: scopes advertised to MCP clients (scopes_supported).
+            - name: MCP_OIDC_SCOPES
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.auth.secret.name }}
+                  key: {{ .Values.auth.secret.oidcMcpScopesKey }}
+                  optional: true
             # Public client (PKCE): the secret is optional.
             - name: OIDC_CLIENT_SECRET
               valueFrom:

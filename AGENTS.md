@@ -57,7 +57,7 @@ in `src/client/src/lib/tools.ts`):
   response is `{errors: [str]}`.
 - **Authentication**: OIDC login (authorization code + PKCE) run by the server; a signed
   session cookie holds only the user id; every `/api` route except
-  `/api/health`, `/api/auth/*` and `/api/mcp` needs it, and state-changing
+  `/api/health` and `/api/auth/*` needs it (`/api/mcp` takes a bearer token instead), and state-changing
   requests need the `X-Requested-With` CSRF header. The SPA guards its routes
   and shows the user in the sidebar footer. Users save Azure DevOps projects
   and PATs in **Settings** (`/api/settings/ado-credentials`); PATs are
@@ -72,10 +72,16 @@ in `src/client/src/lib/tools.ts`):
   `ADO_ALLOWED_HOSTS` limits which hosts may be called.
 - **MCP endpoint** (`POST /api/mcp`): the server also exposes the Release
   Plan to AI agents as an MCP server (Streamable HTTP, stateless JSON mode, so
-  any replica answers). It calls `app/services` directly, has no
-  authentication, and takes the Azure DevOps PAT as a tool argument. Allowed
+  any replica answers). It calls `app/services` directly, requires an OIDC
+  access token (`Authorization: Bearer`, validated against the provider's JWKS;
+  plans are owned by that user; open when `AUTH_ENABLED` is false), and takes
+  the Azure DevOps PAT as a tool argument. Allowed
   Host headers come from `MCP_ALLOWED_HOSTS`; board links use
-  `PUBLIC_BASE_URL`. See `specs/mcp_server.md`.
+  `PUBLIC_BASE_URL`. Clients discover the login through RFC 9728 metadata
+  served unauthenticated at the host root, `GET
+  /.well-known/oauth-protected-resource/api/mcp` (also without suffix and under
+  `/api`; the 401 `WWW-Authenticate` points to it; only when `AUTH_ENABLED`).
+  See `specs/mcp_server.md`.
 - A diagram is also available in `docs/architecture.png`.
 
 ### Production workload (Helm)
@@ -89,8 +95,8 @@ in `src/client/src/lib/tools.ts`):
   port 5432 inside the cluster only; the ingress does not route to it.
   Data lives on `cm-planning-hub-db-pvc` (ReadWriteOnce, `postgres.storage`,
   default `10Gi`).
-- `cm-planning-hub-ingress` routes `/api` → server and `/` → client at
-  `public_http_address`.
+- `cm-planning-hub-ingress` routes `/api` and `/.well-known/oauth-protected-resource`
+  (MCP OAuth discovery) → server and `/` → client at `public_http_address`.
 - `values.yaml`: registry `dev.criticalmanufacturing.io`, image names, one
   shared `tag` for both images, `adoAllowedHosts` (passed to the server as
   `ADO_ALLOWED_HOSTS`), `adoDescriptionMaxChars` (`ADO_DESCRIPTION_MAX_CHARS`),

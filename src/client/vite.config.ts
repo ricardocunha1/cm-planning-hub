@@ -12,6 +12,7 @@ export default defineConfig({
     port: 5173,
     proxy: {
       "/api": "http://localhost:8000",
+      "/.well-known/oauth-protected-resource": "http://localhost:8000",
     },
   },
   test: {

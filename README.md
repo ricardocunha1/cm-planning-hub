@@ -179,6 +179,16 @@ Claude Code:
 claude mcp add --transport http planning-hub https://<host>/api/mcp
 ```
 
+Desktop clients (Claude Desktop, Copilot Desktop) add the URL as a custom
+connector and log in through the browser: they discover the OIDC provider from
+the OAuth Protected Resource Metadata (RFC 9728) at
+`https://<host>/.well-known/oauth-protected-resource`, which the 401 of
+`/api/mcp` points to. The OIDC provider must allow either dynamic client
+registration or a pre-registered public client with PKCE whose redirect URIs
+include the desktop app's callback. The ingress must route
+`/.well-known/oauth-protected-resource` to the server (the Helm chart does).
+See `specs/mcp_server.md`.
+
 Tools:
 
 - `ado_fetch_backlog` — reads the backlog work items from Azure DevOps
@@ -211,8 +221,8 @@ The app is split into two tiers under `src/`:
 
 Sign-in uses **OpenID Connect (OIDC)**: the server runs the authorization-code
 flow with PKCE. The OIDC client can be public (no client secret). Every page and
-`/api` route requires a signed-in user, except `/api/health`, `/api/auth/*` and
-`/api/mcp`.
+`/api` route requires a signed-in user, except `/api/health` and `/api/auth/*`;
+`/api/mcp` requires an OIDC access token (`Authorization: Bearer`) instead.
 
 Set these server variables (see `.env.example`; in Helm the credentials come
 from the Secret `cm-planning-hub-auth-secret`):
@@ -223,6 +233,10 @@ from the Secret `cm-planning-hub-auth-secret`):
 | `OIDC_CLIENT_ID` | OIDC client id (required) |
 | `OIDC_CLIENT_SECRET` | Optional; leave empty for a public (PKCE) client |
 | `OIDC_SCOPES` | Default `openid email profile` |
+| `MCP_OIDC_AUDIENCE` | Optional; the `aud` an MCP bearer token must carry. Default: `aud` contains `<PUBLIC_BASE_URL>/api/mcp` (the RFC 8707 resource) or `OIDC_CLIENT_ID` (as `aud`, `azp` or `client_id`) |
+| `MCP_OIDC_ISSUER` | Optional; the `iss` MCP access tokens carry, for providers whose tokens use a different issuer than the one in the discovery document Default: the discovery document's `issuer` |
+| `MCP_OIDC_CLIENT_ID` | Optional; client id of the MCP login, used instead of `OIDC_CLIENT_ID` when validating MCP bearer tokens (`aud`, `azp` or `client_id`). Default: `OIDC_CLIENT_ID` |
+| `MCP_OIDC_SCOPES` | Optional; space-separated scopes published as `scopes_supported` in the MCP protected-resource metadata. Default: not published (independent of `OIDC_SCOPES`) |
 | `SESSION_SECRET` | Cookie signing key, at least 32 characters, e.g. `openssl rand -hex 32` (required) |
 | `PAT_ENCRYPTION_KEY` | Fernet key that encrypts the Azure DevOps PATs stored per user, e.g. `python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` (required; changing it makes stored PATs unreadable) |
 | `PUBLIC_BASE_URL` | Public origin without trailing slash; builds the redirect URI (`<PUBLIC_BASE_URL>/api/auth/callback`, which must be registered as a redirect URI of the OIDC client) and decides the `Secure` flag (required) |

@@ -40,6 +40,10 @@ auth:
     oidcMetadataUrlKey: oidcMetadataUrl
     oidcClientIdKey: oidcClientId
     oidcScopesKey: oidcScopes
+    oidcMcpAudienceKey: oidcMcpAudience
+    oidcMcpIssuerKey: oidcMcpIssuer
+    oidcMcpClientIdKey: oidcMcpClientId
+    oidcMcpScopesKey: oidcMcpScopes
     oidcClientSecretKey: oidcClientSecret
     sessionSecretKey: sessionSecret
     patEncryptionKeyKey: patEncryptionKey
