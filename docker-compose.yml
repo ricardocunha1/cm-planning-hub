@@ -1,11 +1,52 @@
 name: planninghub
 
 services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: planninghub
+      POSTGRES_PASSWORD: planninghub
+      POSTGRES_DB: planninghub
+    ports:
+      - "5432:5432"
+    # Persist the database in a named volume so boards survive
+    # `docker compose down`; `docker compose down -v` deletes it.
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U planninghub -d planninghub"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   server:
     build: ./src/server
     image: planninghub/planninghub-server:local
     environment:
       ADO_ALLOWED_HOSTS: dev.azure.com,*.visualstudio.com,tfs-projects.cmf.criticalmanufacturing.com
+      ADO_DESCRIPTION_MAX_CHARS: "2000"
+      MCP_ALLOWED_HOSTS: localhost,localhost:*,127.0.0.1,127.0.0.1:*,172.17.0.1,172.17.0.1:*,server,server:*
+      PUBLIC_BASE_URL: http://localhost:8080
+      DB_HOST: postgres
+      DB_USER: planninghub
+      DB_PASSWORD: planninghub
+      # SSO (OIDC, public client with PKCE). Set these in a .env file next to this one (see .env.example);
+      # the server refuses to start with AUTH_ENABLED=true and missing values.
+      AUTH_ENABLED: ${AUTH_ENABLED:-true}
+      OIDC_METADATA_URL: ${OIDC_METADATA_URL:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_SCOPES: ${OIDC_SCOPES:-}
+      MCP_OIDC_AUDIENCE: ${MCP_OIDC_AUDIENCE:-}
+      MCP_OIDC_ISSUER: ${MCP_OIDC_ISSUER:-}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      PAT_ENCRYPTION_KEY: ${PAT_ENCRYPTION_KEY:-}
+      AUTH_ALLOWED_EMAIL_DOMAINS: ${AUTH_ALLOWED_EMAIL_DOMAINS:-}
+      # nginx in the client container is the only proxy in front of the server.
+      FORWARDED_ALLOW_IPS: "*"
+    depends_on:
+      postgres:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
       interval: 10s
@@ -23,3 +64,6 @@ services:
     depends_on:
       server:
         condition: service_healthy
+
+volumes:
+  pgdata:

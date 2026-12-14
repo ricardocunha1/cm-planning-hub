@@ -3,12 +3,20 @@ import { sourceInfo } from "../../lib/releasePlan/selectors";
 import type { ReleasePlan } from "../../lib/releasePlan/types";
 import { zoomLabel } from "../../lib/releasePlan/zoom";
 import { useReleasePlan } from "../../releasePlanStore";
-import { DownloadIcon } from "../icons/DownloadIcon";
 import { FlipIcon } from "../icons/FlipIcon";
+import { SaveIcon } from "../icons/SaveIcon";
 import { SyncIcon } from "../icons/SyncIcon";
-import { UploadIcon } from "../icons/UploadIcon";
 import { CommitInput } from "./CommitInput";
 import { ModeSwitch } from "./ModeSwitch";
+import type { SaveStatus } from "./usePlanPersistence";
+
+/** Text of the save status indicator. */
+export const SAVE_STATUS_LABEL: Readonly<Record<SaveStatus, string>> = {
+  saved: "Saved",
+  dirty: "Unsaved changes",
+  saving: "Saving…",
+  error: "Save failed",
+};
 
 /** Which view the board page shows (UI-only state, not stored). */
 export type BoardView = "board" | "table";
@@ -17,9 +25,12 @@ export type BoardView = "board" | "table";
  * Board toolbar: editable plan name + source line, Board/Table tabs,
  * Releases/Sprints switch, zoom (− 100% + Fit) and the "Flip board" toggle
  * (`aria-pressed` while flipped; both hidden in Table view), then a
- * spacer and the "Sync from ADO" / "Load Plan" / "Save Plan" buttons (each
- * with a decorative sync/upload/download icon before its label) and the primary "Export PNG" button,
- * all shown in both views.
+ * spacer and the "Sync from ADO" button (with a decorative sync icon before its
+ * label) and the primary "Export PNG" button, both shown in both views.
+ *
+ * Before them: the "Autosave" toggle (a checkbox with `role="switch"`), the save status text
+ * (`data-testid="save-status"`, a polite live region) and, when autosave is
+ * off or the last save failed, a "Save" button with a floppy-disk icon (disabled while status is `saved`).
  */
 export function BoardToolbar({
   plan,
@@ -32,10 +43,12 @@ export function BoardToolbar({
   orientation,
   onFlip,
   onSync,
-  onLoad,
-  onSave,
   onExportPng,
   exporting,
+  saveStatus,
+  autosave,
+  onAutosaveChange,
+  onSave,
 }: {
   plan: ReleasePlan;
   view: BoardView;
@@ -50,14 +63,18 @@ export function BoardToolbar({
   onFlip: () => void;
   /** "Sync from ADO": opens the Azure DevOps connection form (the page owns the sync flow). */
   onSync: () => void;
-  /** "Load Plan": opens the import modal (the page owns it). */
-  onLoad: () => void;
-  /** "Save Plan": downloads the plan as JSON. */
-  onSave: () => void;
   /** "Export PNG": downloads an image of the board. */
   onExportPng: () => void;
   /** An export is running: "Export PNG" is disabled. */
   exporting: boolean;
+  /** Save state of the plan on the server. */
+  saveStatus: SaveStatus;
+  /** Whether changes are saved automatically. */
+  autosave: boolean;
+  /** Autosave switch toggled. */
+  onAutosaveChange: (on: boolean) => void;
+  /** "Save": saves now. */
+  onSave: () => void;
 }) {
   const { dispatch } = useReleasePlan();
   return (
@@ -106,17 +123,36 @@ export function BoardToolbar({
         </button>
       )}
       <div className="spacer" />
+      <div className="flex items-center gap-2 text-[12.5px]">
+        <label className="relative inline-flex items-center cursor-pointer">
+          <input
+            type="checkbox"
+            role="switch"
+            id="autosave-toggle"
+            className="sr-only peer"
+            checked={autosave}
+            aria-checked={autosave}
+            onChange={(event) => onAutosaveChange(event.target.checked)}
+          />
+          <div className="w-9 h-5 rounded-full bg-slate-300 transition-colors peer-checked:bg-[var(--cm-light-blue)] peer-focus-visible:ring-2 peer-focus-visible:ring-offset-2 peer-focus-visible:ring-[var(--cm-light-blue)]" />
+          <div className="absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform peer-checked:translate-x-4" />
+        </label>
+        <label htmlFor="autosave-toggle" className="cursor-pointer">
+          Autosave
+        </label>
+      </div>
+      <span data-testid="save-status" aria-live="polite" className="saveStatus">
+        {SAVE_STATUS_LABEL[saveStatus]}
+      </span>
+      {(!autosave || saveStatus === "error") && (
+        <button type="button" className="btn withIcon" onClick={onSave} disabled={saveStatus === "saved" || saveStatus === "saving"}>
+          <SaveIcon className="btnIcon" />
+          Save
+        </button>
+      )}
       <button type="button" className="btn withIcon" onClick={onSync}>
         <SyncIcon className="btnIcon" />
         Sync from ADO
-      </button>
-      <button type="button" className="btn withIcon" onClick={onLoad}>
-        <UploadIcon className="btnIcon" />
-        Load Plan
-      </button>
-      <button type="button" className="btn withIcon" onClick={onSave}>
-        <DownloadIcon className="btnIcon" />
-        Save Plan
       </button>
       <button type="button" className="btn primary" onClick={onExportPng} disabled={exporting}>
         Export PNG

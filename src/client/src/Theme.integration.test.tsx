@@ -6,24 +6,25 @@
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Layout as PlotlyLayout } from "plotly.js";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { createMemoryRouter, Outlet, RouterProvider, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import indexHtml from "../index.html?raw";
-import { App } from "./App";
+import { appRoutes } from "./App";
 import { CHART_COLORS } from "./components/monteCarlo/HistogramChart";
 import { ToastProvider } from "./components/Toast";
 import { CONFIDENCE_COLORS, CONFIDENCE_TEXT_COLORS } from "./lib/monteCarlo/confidence";
 import { PALETTES } from "./lib/releasePlan/constants";
-import { savePlan } from "./lib/releasePlan/storage";
 import { THEME_KEY } from "./lib/themePreference";
 import { ForecastProvider } from "./monteCarloStore";
+import { SettingsProvider } from "./settingsStore";
 import { FakeImage, RecordingContext, stubCanvas } from "./test/canvas";
 import { result } from "./test/monteCarloFixtures";
-import { samplePlan } from "./test/releasePlanFixtures";
 import { BOARD_TEST_TIMEOUT_MS } from "./test/renderBoard";
 import { renderAt } from "./test/render";
 import { resetTheme, stubMatchMedia } from "./test/theme";
 import { ResultsPage } from "./pages/monteCarlo/ResultsPage";
+import { AuthProvider } from "./authStore";
+import { TEST_USER } from "./test/authFixtures";
 
 const plotLayouts: Partial<PlotlyLayout>[] = [];
 
@@ -35,6 +36,23 @@ vi.mock("react-plotly.js/factory", () => ({
       return <div data-testid="plot" />;
     },
 }));
+
+vi.mock("./lib/releasePlan/planApi", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./lib/releasePlan/planApi")>();
+  const { samplePlan } = await import("./test/releasePlanFixtures");
+  return {
+    ...actual,
+    getPlan: vi.fn(async (id: number) => ({
+      id,
+      name: "Sample",
+      projectType: "onprem",
+      projectName: "Project",
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+      state: samplePlan(),
+    })),
+  };
+});
 
 const FLOW_TIMEOUT_MS = 20_000;
 
@@ -60,14 +78,30 @@ function LocationProbe() {
 
 function renderApp(path = "/") {
   pageLoad();
+  // The real route table (a data router), with the location probe added around its layout.
+  const router = createMemoryRouter(
+    [
+      {
+        element: (
+          <>
+            <Outlet />
+            <LocationProbe />
+          </>
+        ),
+        children: appRoutes,
+      },
+    ],
+    { initialEntries: [path] },
+  );
   return render(
     <ToastProvider>
-      <ForecastProvider>
-        <MemoryRouter initialEntries={[path]}>
-          <App />
-          <LocationProbe />
-        </MemoryRouter>
-      </ForecastProvider>
+      <AuthProvider initialUser={TEST_USER}>
+        <SettingsProvider>
+          <ForecastProvider>
+            <RouterProvider router={router} />
+          </ForecastProvider>
+        </SettingsProvider>
+      </AuthProvider>
     </ToastProvider>,
   );
 }
@@ -328,10 +362,10 @@ describe("Theme – Release Plan PNG export", { timeout: BOARD_TEST_TIMEOUT_MS }
     "exports with the active theme's palette, switching after the header toggle (board through the real app)",
     async () => {
       stubMatchMedia(true); // first visit, OS light
-      savePlan(samplePlan());
       const user = userEvent.setup();
-      renderApp("/release-plan/board");
+      renderApp("/release-plan/1");
       expectTheme("light");
+      await screen.findByRole("button", { name: "Export PNG" }); // the board loads from the (mocked) server
 
       const lightCtx = new RecordingContext();
       stubCanvas({ context: lightCtx, blob: new Blob(["png"], { type: "image/png" }) });

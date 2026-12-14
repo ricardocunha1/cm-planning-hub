@@ -1,11 +1,14 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { createMemoryRouter, Outlet, RouterProvider, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { App } from "./App";
+import { appRoutes } from "./App";
 import { ToastProvider } from "./components/Toast";
 import { ForecastProvider } from "./monteCarloStore";
+import { SettingsProvider } from "./settingsStore";
 import { result, validation } from "./test/monteCarloFixtures";
+import { AuthProvider } from "./authStore";
+import { TEST_USER } from "./test/authFixtures";
 
 // Full-app integration: real App routes, real pages, real api.ts; only the
 // network (`fetch`) and the Plotly chart (needs a real browser) are mocked.
@@ -20,14 +23,29 @@ function LocationProbe() {
 }
 
 function renderApp(path = "/") {
+  const router = createMemoryRouter(
+    [
+      {
+        element: (
+          <>
+            <Outlet />
+            <LocationProbe />
+          </>
+        ),
+        children: appRoutes,
+      },
+    ],
+    { initialEntries: [path] },
+  );
   return render(
     <ToastProvider>
-      <ForecastProvider>
-        <MemoryRouter initialEntries={[path]}>
-          <App />
-          <LocationProbe />
-        </MemoryRouter>
-      </ForecastProvider>
+      <AuthProvider initialUser={TEST_USER}>
+        <SettingsProvider>
+          <ForecastProvider>
+            <RouterProvider router={router} />
+          </ForecastProvider>
+        </SettingsProvider>
+      </AuthProvider>
     </ToastProvider>,
   );
 }
@@ -226,8 +244,10 @@ describe("Planning Hub – full app flow", () => {
     expect(screen.getByRole("link", { name: "Monte Carlo" })).not.toHaveAttribute("aria-current");
   });
 
-  it("goes home → Release Plan card → /release-plan → opens the JSON import modal", async () => {
+  it("goes home → Release Plan card → /release-plan → opens the Azure DevOps modal", async () => {
     const user = userEvent.setup();
+    // Answers both the saved-plans list and the Settings projects list (a fresh Response per call).
+    fetchMock.mockImplementation(async () => jsonResponse({ items: [], total: 0, page: 1, pageSize: 10 }));
     renderApp("/");
 
     // Home: both tool cards, Release Plan not active yet.
@@ -253,33 +273,19 @@ describe("Planning Hub – full app flow", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(location()).toBe("/release-plan");
 
-    // The JSON card opens the import modal shell.
-    const jsonCard = screen.getByRole("button", { name: /Import a JSON file/ });
-    await user.click(jsonCard);
-    const dialog = screen.getByRole("dialog", { name: "Import a JSON file" });
-    expect(dialog).toHaveAttribute("aria-modal", "true");
-    expect(within(dialog).getByLabelText("Release plan file")).toHaveAttribute("accept", ".json,application/json");
-
-    // Phase 0: "Create board" without a file shows the inline error and stays open.
-    await user.click(within(dialog).getByRole("button", { name: "Create board" }));
-    expect(within(dialog).getByRole("alert")).toHaveTextContent(/^Select a \.json file\.$/);
-    expect(screen.getByRole("dialog", { name: "Import a JSON file" })).toBeInTheDocument();
-    expect(location()).toBe("/release-plan");
-
-    // Esc closes it and focus returns to the JSON card.
+    // Esc closes the modal and focus returns to the card; reopening starts clean.
+    await user.click(adoCard);
+    expect(screen.getByRole("dialog", { name: "Create from Azure DevOps" })).toHaveAttribute("aria-modal", "true");
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(jsonCard).toHaveFocus();
-
-    // Re-opening starts clean (no stale error), and Cancel closes it.
-    await user.click(jsonCard);
+    expect(adoCard).toHaveFocus();
+    await user.click(adoCard);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(screen.getByText("No file selected.")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
-    // Client-only in Phase 0: no API traffic.
-    expect(fetchMock).not.toHaveBeenCalled();
+    // Only the saved-plans list and the Settings projects list are requested; no ADO traffic without a Connect.
+    expect(fetchMock.mock.calls.every(([url]) => String(url).startsWith("/api/plan") || String(url) === "/api/settings/ado-credentials")).toBe(true);
   }, FLOW_TIMEOUT_MS);
 
   it("switches between the tools from the sidebar", async () => {

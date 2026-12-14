@@ -3,20 +3,26 @@
 // only `fetch` is mocked at the network boundary (synthetic responses, never a real Azure DevOps).
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { createMemoryRouter, Outlet, RouterProvider, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { App } from "../App";
+import { appRoutes } from "../App";
 import { ToastProvider } from "../components/Toast";
-import { ADO_CONNECTION_KEY, STORAGE_KEY } from "../lib/releasePlan/constants";
+import { ADO_CONNECTION_KEY } from "../lib/releasePlan/constants";
 import type { ReleasePlan } from "../lib/releasePlan/types";
 import { normalizePlan } from "../lib/releasePlan/validate";
 import { ForecastProvider } from "../monteCarloStore";
-import { makeBacklog, makeConnectResponse } from "../test/adoFixtures";
-import { samplePlan } from "../test/releasePlanFixtures";
+import { SettingsProvider } from "../settingsStore";
+import { makeBacklog, makeConnectResponse, MY_PROJ_CREDENTIAL } from "../test/adoFixtures";
+import { AuthProvider } from "../authStore";
+import { TEST_USER } from "../test/authFixtures";
 
-const PAT = "qa-secret-pat-0123456789";
+// The home page's saved-plans list is not under test here (and must not count as a request).
+vi.mock("../lib/releasePlan/planApi", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/releasePlan/planApi")>()),
+  listPlans: vi.fn(async () => ({ items: [], total: 0, page: 1, pageSize: 10 })),
+}));
+
 const CANONICAL = "https://tfs-projects.cmf.criticalmanufacturing.com/ImplementationProjects/My%20Proj";
-const TYPED = "https://tfs-projects.cmf.criticalmanufacturing.com/ImplementationProjects/My%20Proj/_backlogs/backlog/?a=1";
 const TIMEOUT = 30_000;
 const FIND = { timeout: 5_000 };
 
@@ -25,14 +31,29 @@ function LocationProbe() {
 }
 
 function renderApp(path: string) {
+  const router = createMemoryRouter(
+    [
+      {
+        element: (
+          <>
+            <Outlet />
+            <LocationProbe />
+          </>
+        ),
+        children: appRoutes,
+      },
+    ],
+    { initialEntries: [path] },
+  );
   return render(
     <ToastProvider>
-      <ForecastProvider>
-        <MemoryRouter initialEntries={[path]}>
-          <App />
-          <LocationProbe />
-        </MemoryRouter>
-      </ForecastProvider>
+      <AuthProvider initialUser={TEST_USER}>
+        <SettingsProvider initialItems={[MY_PROJ_CREDENTIAL]}>
+          <ForecastProvider>
+            <RouterProvider router={router} />
+          </ForecastProvider>
+        </SettingsProvider>
+      </AuthProvider>
     </ToastProvider>,
   );
 }
@@ -64,9 +85,18 @@ function mockNetwork(
 ) {
   const held: Deferred[] = [];
   const signals: (AbortSignal | undefined)[] = [];
+  let created: Record<string, unknown> | null = null;
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     signals.push(init?.signal ?? undefined);
+    if (url === "/api/plan") {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      created = { id: 42, ...body, createdAt: "2026-11-03T10:00:00Z", updatedAt: "2026-11-03T10:00:00Z" };
+      return json(created, 201);
+    }
+    if (url === "/api/plan/42" && created) {
+      return json(created);
+    }
     const route = url === "/api/ado/connect" ? "connect" : url === "/api/ado/backlog" ? "backlog" : "other";
     if (route === "other") {
       return json({ errors: [`unexpected ${url}`] }, 500);
@@ -90,28 +120,14 @@ function mockNetwork(
   return { fetchMock, held, signals };
 }
 
-function allLocalStorage(): string {
-  return Object.keys(window.localStorage)
-    .map((k) => `${k}=${window.localStorage.getItem(k)}`)
-    .join("\n");
-}
-
-function storedPlan(): ReleasePlan | null {
-  const raw = window.localStorage.getItem(STORAGE_KEY);
-  return raw ? (JSON.parse(raw) as ReleasePlan) : null;
-}
 
 async function openAdoFromHome(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("button", { name: /Create from Azure DevOps/ }));
   return adoDialog();
 }
 
-async function fillConnection(user: ReturnType<typeof userEvent.setup>, { url = TYPED, pat = PAT } = {}) {
-  const dialog = adoDialog();
-  await user.click(within(dialog).getByRole("radio", { name: "On-Prem" }));
-  await user.clear(within(dialog).getByLabelText("Project URL"));
-  await user.type(within(dialog).getByLabelText("Project URL"), url);
-  await user.type(within(dialog).getByLabelText("Personal Access Token"), pat);
+async function fillConnection(user: ReturnType<typeof userEvent.setup>) {
+  await user.selectOptions(within(adoDialog()).getByLabelText("Project"), "My Proj");
 }
 
 async function connect(user: ReturnType<typeof userEvent.setup>) {
@@ -146,7 +162,7 @@ describe("Release Plan – create from Azure DevOps (integration)", { timeout: T
     window.localStorage.clear();
   });
 
-  it("hub home → Release Plan → ADO modal → connect → pick path → create → board; persists plan + connection, never the PAT; survives a reload", async () => {
+  it("hub home → Release Plan → ADO modal → connect → pick path → create → board; persists plan + connection, no PAT is sent; survives a reload", async () => {
     const user = userEvent.setup();
     const warning = "Neither Custom.EstimatedSize nor Custom.FeatureSize exists in this project; sizes are empty.";
     const { fetchMock } = mockNetwork({
@@ -173,7 +189,7 @@ describe("Release Plan – create from Azure DevOps (integration)", { timeout: T
     await user.click(within(adoDialog()).getByRole("button", { name: "Create board" }));
 
     // Board opens with the fetched Epics (synthetic Epic last) and every Feature in MVP.
-    await waitFor(() => expect(location()).toBe("/release-plan/board"), FIND);
+    await waitFor(() => expect(location()).toBe("/release-plan/42"), FIND);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Plan name")).toHaveValue("My Proj – Feature Release Plan");
     const board = screen.getByRole("region", { name: "Board" });
@@ -182,34 +198,33 @@ describe("Release Plan – create from Azure DevOps (integration)", { timeout: T
     expect([...board.querySelectorAll(".fcard")].map((c) => c.getAttribute("data-feature"))).toEqual(["102", "104", "105", "106", "107"]);
     expect(screen.getByTestId("source-info")).toHaveTextContent("Azure DevOps · Iteration Path: Proj\\Phase 1\\Sprint 02 · fetched");
 
-    // Toasts: Plan loaded + each warning; no "Restored your last session".
+    // Toasts: Plan created + each warning; no "Restored your last session".
     const toasts = toastTexts();
-    expect(toasts.some((t) => t.includes("Plan loaded: My Proj – Feature Release Plan"))).toBe(true);
+    expect(toasts.some((t) => t.includes("Plan created: My Proj – Feature Release Plan"))).toBe(true);
     expect(toasts.some((t) => t.includes(warning))).toBe(true);
     expect(toasts.some((t) => t.includes("Only the first 20000 work items were loaded"))).toBe(true);
     expect(toasts.some((t) => t.includes("Restored your last session"))).toBe(false);
 
-    // Requests: PAT only in the JSON bodies, typed URL sent to connect, canonical URL to backlog.
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // Requests: no PAT anywhere, the stored project URL sent to connect and backlog, then the plan is saved.
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     const calls = fetchMock.mock.calls as unknown as [string, RequestInit][];
-    for (const [url, init] of calls) {
-      expect(url).not.toContain(PAT);
+    for (const [, init] of calls) {
       expect(init.method).toBe("POST");
-      expect(JSON.stringify(init.headers ?? {})).not.toContain(PAT);
+      expect(String(init.body)).not.toContain('"pat"');
     }
-    expect(JSON.parse(String(calls[0][1].body))).toEqual({ source: "onprem", projectUrl: TYPED, pat: PAT });
+    expect(JSON.parse(String(calls[0][1].body))).toEqual({ source: "onprem", projectUrl: CANONICAL });
     expect(JSON.parse(String(calls[1][1].body))).toEqual({
       source: "onprem",
       projectUrl: CANONICAL,
-      pat: PAT,
       scopeType: "iteration",
       scopePath: "Proj\\Phase 1\\Sprint 02",
     });
+    expect(calls[2][0]).toBe("/api/plan");
+    expect(JSON.parse(String(calls[2][1].body))).toMatchObject({ name: "My Proj – Feature Release Plan", projectType: "onprem", projectName: "My Proj" });
 
-    // Persistence: the plan (with the connection in source) and the connection; the PAT nowhere.
-    const saved = storedPlan();
-    expect(saved).not.toBeNull();
-    expect(saved!.source).toEqual({
+    // Persistence: the plan (with the connection in source) is POSTed and the connection remembered.
+    const saved = (JSON.parse(String(calls[2][1].body)) as { state: ReleasePlan }).state;
+    expect(saved.source).toEqual({
       system: "Azure DevOps",
       project: "My Proj",
       scope: "Iteration Path: Proj\\Phase 1\\Sprint 02",
@@ -221,7 +236,6 @@ describe("Release Plan – create from Azure DevOps (integration)", { timeout: T
     });
     expect(normalizePlan(saved)).toEqual(saved);
     expect(JSON.parse(window.localStorage.getItem(ADO_CONNECTION_KEY)!)).toEqual({ source: "onprem", projectUrl: CANONICAL });
-    expect(allLocalStorage()).not.toContain(PAT);
 
     // The synthetic Epic opens in the work-item modal like any Epic.
     await user.click(within(board).getByRole("button", { name: /Features without an Epic/ }));
@@ -229,53 +243,18 @@ describe("Release Plan – create from Azure DevOps (integration)", { timeout: T
     expect(wi).toHaveTextContent("No description in Azure DevOps.");
     await user.keyboard("{Escape}");
 
-    // "Reload": a fresh App restores the board from localStorage; the modal is pre-filled without the PAT.
+    // "Reload": a fresh App loads the board from the server; the modal pre-selects the remembered project.
     view.unmount();
-    renderApp("/release-plan/board");
-    expect(screen.getByLabelText("Plan name")).toHaveValue("My Proj – Feature Release Plan");
-    await waitFor(() => expect(toastTexts().some((t) => t.includes("Restored your last session"))).toBe(true));
+    renderApp("/release-plan/42");
+    expect(await screen.findByLabelText("Plan name", undefined, FIND)).toHaveValue("My Proj – Feature Release Plan");
     await user.click(within(screen.getByRole("navigation", { name: "Hub navigation" })).getByRole("link", { name: "Release Plan" }));
     expect(location()).toBe("/release-plan");
     await openAdoFromHome(user);
-    expect(within(adoDialog()).getByRole("radio", { name: "On-Prem" })).toBeChecked();
-    expect(within(adoDialog()).getByLabelText("Project URL")).toHaveValue(CANONICAL);
-    expect(within(adoDialog()).getByLabelText("Personal Access Token")).toHaveValue("");
+    expect(within(adoDialog()).getByLabelText("Project")).toHaveValue("21");
     expect(screen.queryByRole("tree")).not.toBeInTheDocument();
   });
 
-  it("asks before replacing a stored board; Cancel keeps the old board, Replace swaps it and autosaves", async () => {
-    const user = userEvent.setup();
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(samplePlan()));
-    mockNetwork();
-    renderApp("/release-plan");
-    expect(screen.getByRole("link", { name: /Continue last board/ })).toBeInTheDocument();
-
-    await openAdoFromHome(user);
-    await fillConnection(user);
-    await connect(user);
-    await pickSprint02(user);
-    await user.click(within(adoDialog()).getByRole("button", { name: "Create board" }));
-    const confirm = await screen.findByRole("dialog", { name: "Replace the current board?" }, FIND);
-    expect(confirm).toHaveTextContent('"Sample Release Plan" will be replaced by "My Proj – Feature Release Plan"');
-
-    // Esc closes only the confirmation (topmost dialog); the ADO modal and the stored plan stay.
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog", { name: "Replace the current board?" })).not.toBeInTheDocument();
-    expect(adoDialog()).toBeInTheDocument();
-    expect(storedPlan()!.name).toBe("Sample Release Plan");
-    expect(location()).toBe("/release-plan");
-
-    await user.click(within(adoDialog()).getByRole("button", { name: "Create board" }));
-    await user.click(within(await screen.findByRole("dialog", { name: "Replace the current board?" }, FIND)).getByRole("button", { name: "Replace" }));
-    await waitFor(() => expect(location()).toBe("/release-plan/board"), FIND);
-    expect(screen.getByLabelText("Plan name")).toHaveValue("My Proj – Feature Release Plan");
-    expect(storedPlan()!.name).toBe("My Proj – Feature Release Plan");
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(toastTexts().some((t) => t.includes("Plan loaded: My Proj – Feature Release Plan"))).toBe(true);
-    expect(allLocalStorage()).not.toContain(PAT);
-  });
-
-  it("ignores a Connect response that arrives after the URL was edited (no tree, nothing remembered)", async () => {
+  it("ignores a Connect response that arrives after the project was changed (no tree, nothing remembered)", async () => {
     const user = userEvent.setup();
     const { held, fetchMock } = mockNetwork({ hold: "connect", ignoreAbort: true });
     renderApp("/release-plan");
@@ -285,8 +264,8 @@ describe("Release Plan – create from Azure DevOps (integration)", { timeout: T
     expect(within(adoDialog()).getByRole("button", { name: "Connecting…" })).toBeDisabled();
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    // Edit while in flight, then the stale response lands.
-    await user.type(within(adoDialog()).getByLabelText("Project URL"), "x");
+    // Change the selection while in flight, then the stale response lands.
+    await user.selectOptions(within(adoDialog()).getByLabelText("Project"), "");
     await act(async () => held[0].resolve(json(connectResponse())));
     expect(screen.queryByRole("tree")).not.toBeInTheDocument();
     expect(within(adoDialog()).getByRole("button", { name: "Connect" })).toBeEnabled();
@@ -302,7 +281,7 @@ describe("Release Plan – create from Azure DevOps (integration)", { timeout: T
     await openAdoFromHome(user);
     await fillConnection(user);
     await connect(user);
-    await user.click(within(adoDialog()).getByLabelText("Personal Access Token"));
+    within(adoDialog()).getByLabelText("Project").focus();
     // Enter in a field would submit the form again; the busy guard must stop it without editing anything.
     await user.keyboard("{Enter}");
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -312,7 +291,7 @@ describe("Release Plan – create from Azure DevOps (integration)", { timeout: T
 
   it("closing the modal (Esc) while work items load aborts the request: no plan, no navigation, no toast", async () => {
     const user = userEvent.setup();
-    const { held, signals } = mockNetwork({ hold: "backlog" });
+    const { held, signals, fetchMock } = mockNetwork({ hold: "backlog" });
     renderApp("/release-plan");
     const card = screen.getByRole("button", { name: /Create from Azure DevOps/ });
     await openAdoFromHome(user);
@@ -328,20 +307,19 @@ describe("Release Plan – create from Azure DevOps (integration)", { timeout: T
     expect(signals[1]?.aborted).toBe(true);
     await act(async () => held[0].resolve(json(makeBacklog())));
     expect(location()).toBe("/release-plan");
-    expect(storedPlan()).toBeNull();
-    expect(toastTexts().some((t) => t.includes("Plan loaded"))).toBe(false);
+    expect(fetchMock.mock.calls.some(([url]) => String(url) === "/api/plan")).toBe(false);
+    expect(toastTexts().some((t) => t.includes("Plan created"))).toBe(false);
     expect(card).toHaveFocus();
 
-    // Reopening starts fresh: URL pre-filled from the remembered connection, PAT forgotten, no tree.
+    // Reopening starts fresh: no tree (the project is only remembered after a successful Connect).
     await openAdoFromHome(user);
-    expect(within(adoDialog()).getByLabelText("Project URL")).toHaveValue(CANONICAL);
-    expect(within(adoDialog()).getByLabelText("Personal Access Token")).toHaveValue("");
+    expect(within(adoDialog()).getByLabelText("Project")).toHaveValue("21");
     expect(screen.queryByRole("tree")).not.toBeInTheDocument();
   });
 
-  it("shows a backlog 422 inline, keeps the modal, path and PAT, and creates nothing", async () => {
+  it("shows a backlog 422 inline, keeps the modal and path, and creates nothing", async () => {
     const user = userEvent.setup();
-    mockNetwork({ backlog: () => json({ errors: ["Unknown Iteration path: Proj\\Phase 1\\Sprint 02."] }, 422) });
+    const { fetchMock } = mockNetwork({ backlog: () => json({ errors: ["Unknown Iteration path: Proj\\Phase 1\\Sprint 02."] }, 422) });
     renderApp("/release-plan");
     await openAdoFromHome(user);
     await fillConnection(user);
@@ -349,11 +327,10 @@ describe("Release Plan – create from Azure DevOps (integration)", { timeout: T
     await pickSprint02(user);
     await user.click(within(adoDialog()).getByRole("button", { name: "Create board" }));
     expect(await within(adoDialog()).findByRole("alert", {}, FIND)).toHaveTextContent("Unknown Iteration path: Proj\\Phase 1\\Sprint 02.");
-    expect(within(adoDialog()).getByLabelText("Personal Access Token")).toHaveValue(PAT);
     expect(within(adoDialog()).getByTestId("ado-selected-path")).toHaveTextContent("Proj\\Phase 1\\Sprint 02");
     expect(within(adoDialog()).getByRole("button", { name: "Create board" })).toBeEnabled();
     expect(location()).toBe("/release-plan");
-    expect(storedPlan()).toBeNull();
+    expect(fetchMock.mock.calls.some(([url]) => String(url) === "/api/plan")).toBe(false);
   });
 
   it("shows a Connect 422 (PAT rejected) and a network failure inline, without a tree", async () => {
@@ -380,21 +357,16 @@ describe("Release Plan – create from Azure DevOps (integration)", { timeout: T
     await connect(user);
     expect(await within(adoDialog()).findByRole("alert", {}, FIND)).toHaveTextContent("Could not reach the server: Failed to fetch");
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(within(adoDialog()).getByLabelText("Personal Access Token")).toHaveValue(PAT);
+    expect(within(adoDialog()).getByLabelText("Project")).toHaveValue("21");
   });
 
-  it("checks the URL shape for the selected source client-side, with the server's message and no request", async () => {
+  it("asks to select a project (no request) before Connect", async () => {
     const user = userEvent.setup();
     const { fetchMock } = mockNetwork();
     renderApp("/release-plan");
     await openAdoFromHome(user);
-    await user.click(within(adoDialog()).getByRole("radio", { name: "Collaboration Hub" }));
-    await user.type(within(adoDialog()).getByLabelText("Project URL"), CANONICAL);
-    await user.type(within(adoDialog()).getByLabelText("Personal Access Token"), PAT);
     await connect(user);
-    expect(within(adoDialog()).getByRole("alert")).toHaveTextContent(
-      "Collaboration Hub URLs look like https://dev.azure.com/<organization>/<project>.",
-    );
+    expect(within(adoDialog()).getByRole("alert")).toHaveTextContent("Select an Azure DevOps project.");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });

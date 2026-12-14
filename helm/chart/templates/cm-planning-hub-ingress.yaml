@@ -19,6 +19,13 @@ spec:
                 name: cm-planning-hub-server-service
                 port:
                   number: 80
+          - path: /.well-known/oauth-protected-resource
+            pathType: Prefix
+            backend:
+              service:
+                name: cm-planning-hub-server-service
+                port:
+                  number: 80
           - path: /
             pathType: Prefix
             backend:

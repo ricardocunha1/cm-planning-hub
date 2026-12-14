@@ -12,6 +12,7 @@ export default defineConfig({
     port: 5173,
     proxy: {
       "/api": "http://localhost:8000",
+      "/.well-known/oauth-protected-resource": "http://localhost:8000",
     },
   },
   test: {
@@ -19,5 +20,7 @@ export default defineConfig({
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],
     css: false,
+    // Node 26 ships a global `localStorage` that shadows jsdom's; disable it.
+    execArgv: ["--no-experimental-webstorage"],
   },
 });

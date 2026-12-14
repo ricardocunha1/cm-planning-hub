@@ -1,20 +1,26 @@
 import { render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { App } from "./App";
+import { appRoutes } from "./App";
 import { ToastProvider } from "./components/Toast";
 import type { DataSource } from "./lib/monteCarlo/types";
 import { ForecastProvider } from "./monteCarloStore";
+import { SettingsProvider } from "./settingsStore";
 import { excelSource } from "./test/monteCarloFixtures";
+import { AuthProvider } from "./authStore";
+import { TEST_USER } from "./test/authFixtures";
 
 function renderApp(path: string, dataSource: DataSource | null = null) {
+  const router = createMemoryRouter(appRoutes, { initialEntries: [path] });
   render(
     <ToastProvider>
-      <ForecastProvider initialDataSource={dataSource}>
-        <MemoryRouter initialEntries={[path]}>
-          <App />
-        </MemoryRouter>
-      </ForecastProvider>
+      <AuthProvider initialUser={TEST_USER}>
+        <SettingsProvider>
+          <ForecastProvider initialDataSource={dataSource}>
+            <RouterProvider router={router} />
+          </ForecastProvider>
+        </SettingsProvider>
+      </AuthProvider>
     </ToastProvider>,
   );
 }

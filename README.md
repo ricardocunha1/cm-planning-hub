@@ -11,8 +11,7 @@ Manufacturing (CM) projects. It currently offers two tools:
   completion date for each confidence level.
 - **Release Plan** (Planning) — an interactive drag-and-drop board for
   planning which Epics and Features ship in which release or sprint. Boards
-  are created from an imported JSON plan or from Azure DevOps, and can be
-  saved back to JSON.
+  are created from Azure DevOps and saved in a PostgreSQL database.
 
 ## Navigation
 
@@ -36,10 +35,10 @@ sidebar, and a main content area.
   next to the Monte Carlo step breadcrumb opens the in-app help. Results and
   validation data are kept in memory only, so reloading the Confirm or
   Results page sends you back to `/monte-carlo`.
-- **Release Plan (`/release-plan`)** — the entry page lets you choose how
-  to create a board (**Import a JSON file** or **Create from Azure DevOps**) and, when a board already exists, **Continue last
-  board**. The board itself is at `/release-plan/board`; opening it with no
-  plan sends you back to `/release-plan`. See
+- **Release Plan (`/release-plan`)** — the entry page has the **Create from
+  Azure DevOps** card and the list of **Saved release plans**. Each board has
+  its own address, `/release-plan/<id>`, so it can be reloaded or shared as a
+  link; an unknown or deleted plan sends you back to `/release-plan`. See
   [How the Release Plan tool works](#how-the-release-plan-tool-works).
 
 ## How the Monte Carlo tool works
@@ -104,19 +103,26 @@ app reports the specific problem instead of failing silently.
 
 The Release Plan tool lays out a plan's Epics and Features on a board:
 Epics are columns, and each Feature sits in the row (band) of the milestone
-it is planned for, or in **Unplanned**. Plans can be imported from a JSON
-file or directly from Azure DevOps.
+it is planned for, or in **Unplanned**. Plans are created from Azure DevOps
+and stored on the server, so they are available from any browser.
 
 ### Creating a board
 
-- **Import a JSON file** — pick a previously saved plan and click **Create
-  board**. The file is validated first and any problem is shown in the
-  dialog. If the file is valid and a board already exists, you are asked to
-  **Replace the current board?**, since any changes to it will be lost.
 - **Create from Azure DevOps** — enter the connection details (Azure DevOps
   source, Project URL and Area or Iteration Path) and a valid **Personal
-  Access Token**, then click **Create board** to build the board from the
-  project's backlog.
+  Access Token**, and give the plan a **Plan name** (pre-filled with
+  `<project> – Feature Release Plan`, up to 200 characters). Click **Create
+  board** to build the board from the project's backlog; the plan is saved
+  and opened at `/release-plan/<id>`.
+
+### Saved release plans
+
+The entry page lists the stored plans, most recently modified first, 10 per
+page (**Previous** / **Next**). Each row shows the plan name (a link that
+opens the board), the project (`On Prem · <project>` or
+`Collaboration Hub · <project>`), and when it was created and last modified.
+**Delete** asks for confirmation and removes the plan permanently. Plan names
+don't have to be unique.
 
 ### The board
 
@@ -145,17 +151,56 @@ file or directly from Azure DevOps.
   milestone filters, and a milestone select per Feature.
 - **Work-item details** — click a Feature card or Epic title to see its
   state, size, milestone, Iteration Path and description.
-- **Save Plan / Load Plan** — **Save Plan** downloads the plan as a JSON
-  file (`<name>_<YYYY-MM-DD>.json`) that can be imported again later;
-  **Load Plan** imports one, with the same validation and **Replace the
-  current board?** confirmation as **Import a JSON file**.
+- **Sync from ADO / Export PNG** — refresh the board from Azure DevOps, or
+  download an image of the board.
 
-### Autosave
+### Saving
 
-Every change is saved automatically in the browser, so you can close the
-page and resume the board later in the same browser (**Continue last
-board** on the entry page). To move a plan to another browser or keep a
-copy, use **Save Plan** / **Load Plan**.
+- **Autosave** (toolbar toggle, on by default) saves the plan to the server
+  3 seconds after the last change. The setting is remembered per browser and
+  applies to every plan.
+- With autosave off, use the **Save** button. It also appears when a save
+  fails, so you can retry.
+- The toolbar shows the status: **Saved**, **Unsaved changes**, **Saving…**
+  or **Save failed**.
+- Leaving the board with unsaved changes asks you to **Save**, **Discard**
+  or **Cancel**; reloading or closing the tab shows the browser's own
+  warning.
+- If two people edit the same plan, the last save wins.
+
+## Using the Release Plan from an AI agent (MCP)
+
+The server exposes an MCP endpoint
+(Streamable HTTP, stateless) at `https://<host>/api/mcp`, so an AI agent can
+read an Azure DevOps backlog and create or update Release Plans. Example with
+Claude Code:
+
+```bash
+claude mcp add --transport http planning-hub https://<host>/api/mcp
+```
+
+Desktop clients (Claude Desktop, Copilot Desktop) add the URL as a custom
+connector and log in through the browser: they discover the OIDC provider from
+the OAuth Protected Resource Metadata (RFC 9728) at
+`https://<host>/.well-known/oauth-protected-resource`, which the 401 of
+`/api/mcp` points to. The OIDC provider must allow either dynamic client
+registration or a pre-registered public client with PKCE whose redirect URIs
+include the desktop app's callback. The ingress must route
+`/.well-known/oauth-protected-resource` to the server (the Helm chart does).
+See `specs/mcp_server.md`.
+
+Tools:
+
+- `ado_fetch_backlog` — reads the backlog work items from Azure DevOps
+- `get_release_plan_schema` — the JSON Schema of what the agent decides.
+- `validate_release_plan` — checks the agent's decisions offline and returns every error; stores nothing.
+- `create_release_plan`, `update_release_plan` — the agent sends only the
+  milestones, the Epic order (`epicOrder`) and which milestone each Feature
+  goes in (`assignments`), plus the name of a saved Azure DevOps project and the scope (no PAT: it is read from the user's saved projects). The server
+  fetches the backlog in the same call and fills in titles, states, sizes,
+  iteration paths and descriptions, so the agent never retypes them. Update
+  replaces the decisions and refreshes everything from Azure DevOps.
+- `list_release_plans`, `get_release_plan` — browse stored plans (the board includes descriptions).
 
 ## Architecture
 
@@ -164,21 +209,52 @@ copy, use **Save Plan** / **Load Plan**.
 The app is split into two tiers under `src/`:
 
 - **`src/server`** — FastAPI API (includes Pandas/NumPy libraries for simulation logic), port 8000.
+  It stores Release Plan boards in **PostgreSQL** and applies the migrations at
+  startup.
 - **`src/client`** — React + TypeScript single-page app (Vite, Tailwind),
   served by nginx in production. nginx proxies `/api` to the server, so the
   browser only ever talks to one origin. The dashboard's tools come from a
   small registry (`src/client/src/lib/tools.ts`) that feeds both the
   sidebar and the home page.
 
+## Authentication (SSO)
+
+Sign-in uses **OpenID Connect (OIDC)**: the server runs the authorization-code
+flow with PKCE. The OIDC client can be public (no client secret). Every page and
+`/api` route requires a signed-in user, except `/api/health` and `/api/auth/*`;
+`/api/mcp` requires an OIDC access token (`Authorization: Bearer`) instead.
+
+Set these server variables (see `.env.example`; in Helm the credentials come
+from the Secret `cm-planning-hub-auth-secret`):
+
+| Variable | Meaning |
+| --- | --- |
+| `OIDC_METADATA_URL` | URL of the OIDC discovery document (`.well-known/openid-configuration`); required, no default |
+| `OIDC_CLIENT_ID` | OIDC client id (required); also the client id MCP bearer tokens are validated against |
+| `OIDC_CLIENT_SECRET` | Optional; leave empty for a public (PKCE) client |
+| `OIDC_SCOPES` | Default `openid email profile`; also published as `scopes_supported` in the MCP protected-resource metadata |
+| `MCP_OIDC_AUDIENCE` | Optional; the `aud` an MCP bearer token must carry. Default: `aud` contains `<PUBLIC_BASE_URL>/api/mcp` (the RFC 8707 resource) or `OIDC_CLIENT_ID` (as `aud`, `azp` or `client_id`) |
+| `MCP_OIDC_ISSUER` | Optional; the `iss` MCP access tokens carry, for providers whose tokens use a different issuer than the one in the discovery document Default: the discovery document's `issuer` |
+| `SESSION_SECRET` | Cookie signing key, at least 32 characters, e.g. `openssl rand -hex 32` (required) |
+| `PAT_ENCRYPTION_KEY` | Fernet key that encrypts the Azure DevOps PATs stored per user, e.g. `python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` (required; changing it makes stored PATs unreadable) |
+| `PUBLIC_BASE_URL` | Public origin without trailing slash; builds the redirect URI (`<PUBLIC_BASE_URL>/api/auth/callback`, which must be registered as a redirect URI of the OIDC client) and decides the `Secure` flag (required) |
+| `AUTH_ALLOWED_EMAIL_DOMAINS` | Optional comma-separated e-mail domains; empty = any account accepted by the OIDC provider |
+| `SESSION_MAX_AGE_SECONDS` | Session lifetime, default 28800 (8 h) |
+| `AUTH_ENABLED` | `false` disables login (local development and tests only), default `true` |
+| `FORWARDED_ALLOW_IPS` | Proxies whose `X-Forwarded-*` headers uvicorn trusts |
+
 ## Running with Docker Compose
 
 ```bash
+cp .env.example .env             # fill in the credentials, SESSION_SECRET and PAT_ENCRYPTION_KEY
 docker compose up --build        # http://localhost:8080
 docker compose down
+docker compose down -v           # deletes the volumes (database)
 ```
 
 The client container listens on 8080 (non-root nginx) and reaches the
-server through `API_UPSTREAM` (default `http://server:8000`).
+server through `API_UPSTREAM` (default `http://server:8000`). The `postgres`
+service holds the release plans.
 
 ## Building and deploying
 
@@ -195,14 +271,43 @@ with that tag, and tags the commit. The Helm chart in `helm/chart` deploys
 both (set `tag` in `values.yaml`); the ingress sends `/api` to the server and
 everything else to the client.
 
-## Running locally (development)
-
-Requires Python 3.12 and Node 22 (both are set up by the devcontainer,
-which also installs the server and client dependencies).
+The chart also deploys PostgreSQL (`cm-planning-hub-db-deployment` /
+`-service`, image `postgres.image`, default `postgres:17`). The database
+credentials come from an **existing Secret that the chart does not create**.
+Create it in the namespace before installing:
 
 ```bash
+oc -n cm-planning-hub create secret generic cm-planning-hub-db-secret \
+  --from-literal=username=planninghub --from-literal=password=<password>
+```
+
+Create the auth Secret as well (see **Authentication**):
+
+```bash
+oc -n cm-planning-hub create secret generic cm-planning-hub-auth-secret \
+  --from-literal=oidcMetadataUrl=<discovery document URL> \
+  --from-literal=oidcClientId=<client id> \
+  --from-literal=oidcScopes="<scopes>" \
+  --from-literal=sessionSecret=<sessionSecret> \
+  --from-literal=patEncryptionKey=<fernetKey>
+```
+
+## Running locally (development)
+
+Requires Python 3.12 and Node 26 (both are set up by the devcontainer,
+which also installs the server and client dependencies), and a PostgreSQL
+database for the Release Plan API.
+
+```bash
+# Database — postgres:17 on port 5432 (from inside the devcontainer use DB_HOST=172.17.0.1)
+docker compose up -d postgres
+
 # Server — http://localhost:8000
+# DB settings: DB_HOST (default localhost), DB_PORT (5432), DB_USER, DB_PASSWORD;
+# the database name is always planninghub. Migrations run at startup
+# (DB_MIGRATE_ON_STARTUP=true, waiting up to DB_STARTUP_TIMEOUT_SECONDS=60).
 cd src/server
+export DB_USER=planninghub DB_PASSWORD=planninghub
 pip install -r requirements.txt
 uvicorn app.main:app --reload --port 8000
 
@@ -219,6 +324,18 @@ cd src/server && pytest              # server (or `pytest src/server` from the r
 cd src/client && npm test -- --run   # client (Vitest)
 cd src/client && npm run build       # type-check + production build
 ```
+
+The server's database tests are skipped unless `TEST_DATABASE_URL` is set
+(the Deploy workflow runs them against a `postgres:17` service). To run them
+locally:
+
+```bash
+docker compose up -d postgres
+TEST_DATABASE_URL=postgresql+asyncpg://planninghub:planninghub@172.17.0.1:5432/planninghub pytest src/server
+```
+
+They use the same `planninghub` database and empty the `release_plans`
+table, so they wipe the plans of a running compose stack.
 
 See `AGENTS.md` for architecture notes and the AI-agent workflow (used by
 both OpenCode and Claude Code) and `specs/` for the full functional

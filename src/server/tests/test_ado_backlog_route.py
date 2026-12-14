@@ -563,7 +563,6 @@ def test_backlog_all_fields_missing_reports_every_message(ado_client, fake):
     assert _errors(ado_client.post("/api/ado/backlog", json={})) == [
         "Choose the Azure DevOps source (On-Prem or Collaboration Hub).",
         "Enter the Azure DevOps project URL.",
-        "Enter a Personal Access Token.",
         "Choose an Area path or an Iteration path.",
     ]
     assert fake.requests == []
@@ -602,7 +601,7 @@ def test_backlog_missing_scope_keys(ado_client, fake):
     [
         ({"source": "azure"}, "Choose the Azure DevOps source (On-Prem or Collaboration Hub)."),
         ({"projectUrl": " "}, "Enter the Azure DevOps project URL."),
-        ({"pat": None}, "Enter a Personal Access Token."),
+        ({"pat": None}, "A Personal Access Token is required: enter one, or save one for this project in Settings."),
         ({"projectUrl": "http://dev.azure.com/contoso/P"}, "The URL must start with https://."),
         ({"projectUrl": "https://dev.azure.com/contoso"}, "Collaboration Hub URLs look like https://dev.azure.com/<organization>/<project>."),
         (
@@ -621,7 +620,7 @@ def test_backlog_connection_errors_make_no_request(ado_client, fake, overrides, 
 @pytest.mark.parametrize("content", [b"not json", b"[1]", b"", b"null"])
 def test_backlog_unreadable_body_reports_field_messages(ado_client, content):
     response = ado_client.post("/api/ado/backlog", content=content, headers={"Content-Type": "application/json"})
-    assert len(_errors(response)) == 4
+    assert len(_errors(response)) == 3
 
 
 # --- 422: unknown scope path ----------------------------------------------------------
@@ -900,3 +899,54 @@ def test_fetch_backlog_called_directly():
     assert result["projectUrl"] == f"https://{ONPREM_HOST}/Coll/Fabrikam%20Plant"
     assert [item["id"] for item in result["workItems"]] == [201, 202]
     assert fake.requests_to("wiql")[0].url.raw_path.split(b"?")[0] == b"/Coll/Fabrikam%20Plant/_apis/wit/wiql"
+
+
+# --- description limit ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "limit", "expected"),
+    [
+        ("abcde", 5, "abcde"),  # at the limit
+        ("abc", 5, "abc"),  # below
+        ("abcdef", 5, "abcde…"),  # above
+        ("", 5, ""),
+        ("<p>hello</p>", 5, "<p>he…"),  # a complete tag survives
+        ("ab<p class='x'>text", 8, "ab…"),  # cut inside a tag
+        ("ab<b>cd</b>", 9, "ab<b>cd…"),  # cut inside the closing tag
+        ("fish &amp; chips", 8, "fish…"),  # cut inside an entity, whitespace trimmed
+        ("a&amp;bcdef", 6, "a&amp;…"),  # a complete entity survives
+        ("abc   def", 6, "abc…"),  # trailing whitespace before the ellipsis
+        ("ñandú ñandú", 5, "ñandú…"),  # non-ASCII counts characters
+        ("日本語のテキスト", 3, "日本語…"),
+        ("Tom & Jerry " + "word " * 20, 60, "Tom & Jerry " + "word " * 9 + "wor…"),  # bare &
+        ("a < b and a lot more text", 12, "a < b and a…"),  # bare <
+        ("x <b>y</b> a < b tail", 17, "x <b>y</b> a < b…"),
+        ("<p>ok</p> fish &am", 17, "<p>ok</p> fish…"),  # entity cut at the end
+        ("<p>ok</p> fish &#12;x", 18, "<p>ok</p> fish…"),
+        ("<p>ok</p><a href='x'>link</a>", 14, "<p>ok</p>…"),  # tag cut at the end after a complete one
+        ("abc<", 4, "abc<"),
+        ("abcd<ef", 5, "abcd…"),  # '<' as last char
+    ],
+)
+def test_truncate_description(text, limit, expected):
+    result = ado_backlog.truncate_description(text, limit)
+    assert result == expected
+    assert len(result) <= limit + 1
+
+
+def test_backlog_route_truncates_descriptions_with_the_setting(ado_client, handler):
+    long_description = "<p>" + "x" * 100 + "</p>"
+    fake = FakeAdo(work_items=[work_item(101, "Epic", "Platform", "Team A", description=long_description)])
+    handler["handler"] = fake
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        ado_allowed_hosts=SETTINGS.ado_allowed_hosts, ado_timeout_seconds=5.0, ado_description_max_chars=10
+    )
+    data = _ok(_post(ado_client))
+    assert _items(data)[101]["description"] == "<p>xxxxxxx…"
+
+
+def test_backlog_route_keeps_short_descriptions(ado_client):
+    data = _ok(_post(ado_client))
+    assert _items(data)[101]["description"] == "<p>Platform epic</p>"
+
