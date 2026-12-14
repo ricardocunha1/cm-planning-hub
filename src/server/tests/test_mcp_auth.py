@@ -215,17 +215,17 @@ def test_audience_rule(claims, configured, expected):
     assert audience_matches(claims, settings(mcp_oidc_audience=configured, public_base_url=BASE)) is expected
 
 
-def test_mcp_client_id_replaces_the_web_client_id_in_the_audience_rule():
-    s = settings(mcp_oidc_client_id="mcp-client")
-    assert audience_matches({"aud": "mcp-client"}, s) is True
-    assert audience_matches({"aud": "x", "azp": "mcp-client"}, s) is True
-    assert audience_matches({"aud": "x", "client_id": "mcp-client"}, s) is True
-    assert audience_matches({"aud": CLIENT_ID, "azp": CLIENT_ID}, s) is False
+def test_the_audience_rule_uses_the_oidc_client_id():
+    s = settings(oidc_client_id="web-client")
+    assert audience_matches({"aud": "web-client"}, s) is True
+    assert audience_matches({"aud": "x", "azp": "web-client"}, s) is True
+    assert audience_matches({"aud": "x", "client_id": "web-client"}, s) is True
+    assert audience_matches({"aud": "other", "azp": "other"}, s) is False
 
 
-def test_mcp_client_id_does_not_override_the_configured_audience():
-    s = settings(mcp_oidc_client_id="mcp-client", mcp_oidc_audience="api://mcp")
-    assert audience_matches({"aud": "mcp-client"}, s) is False
+def test_the_oidc_client_id_does_not_override_the_configured_audience():
+    s = settings(oidc_client_id="web-client", mcp_oidc_audience="api://mcp")
+    assert audience_matches({"aud": "web-client"}, s) is False
     assert audience_matches({"aud": "api://mcp"}, s) is True
 
 
@@ -476,18 +476,19 @@ def test_metadata_document(monkeypatch):
         "authorization_servers": [ISSUER],
         "bearer_methods_supported": ["header"],
         "resource_name": "Planning Hub Release Plan",
+        "scopes_supported": ["openid", "email", "profile"],
     }
     assert response.headers["access-control-allow-origin"] == "*"
     assert "max-age" in response.headers["cache-control"]
 
 
-def test_metadata_advertises_mcp_scopes(monkeypatch):
-    response = call_metadata(monkeypatch, mcp_oidc_scopes="api://mcp/access offline_access")
+def test_metadata_advertises_the_oidc_scopes(monkeypatch):
+    response = call_metadata(monkeypatch, oidc_scopes="api://mcp/access offline_access")
     assert json.loads(response.body)["scopes_supported"] == ["api://mcp/access", "offline_access"]
 
 
-def test_metadata_omits_scopes_when_unset(monkeypatch):
-    assert "scopes_supported" not in json.loads(call_metadata(monkeypatch).body)
+def test_metadata_scopes_default_to_the_oidc_default(monkeypatch):
+    assert json.loads(call_metadata(monkeypatch).body)["scopes_supported"] == ["openid", "email", "profile"]
 
 
 def test_metadata_options_is_a_cors_preflight(monkeypatch):

@@ -14,7 +14,7 @@ registered in the OIDC client.
 - `OIDC_CLIENT_SECRET` (optional; empty = public client, no client authentication
   at the token endpoint).
 - `OIDC_SCOPES` (default `openid email profile`).
-- The MCP endpoint has its own optional `MCP_OIDC_CLIENT_ID`, `MCP_OIDC_SCOPES` and `MCP_OIDC_ISSUER` (see `specs/mcp_server.md`); the web login keeps `OIDC_CLIENT_ID` / `OIDC_SCOPES`.
+- The MCP endpoint reuses `OIDC_CLIENT_ID` (audience rule) and `OIDC_SCOPES` (`scopes_supported`); it only adds the optional `MCP_OIDC_AUDIENCE` and `MCP_OIDC_ISSUER` (see `specs/mcp_server.md`).
 - `SESSION_SECRET` and `PUBLIC_BASE_URL` are required as before; startup fails
   with a clear message when a required one is missing.
 

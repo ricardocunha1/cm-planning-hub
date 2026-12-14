@@ -54,11 +54,8 @@ class Settings:
     The MCP endpoint requires an OIDC access token when `auth_enabled`
     (specs/mcp_server.md). `mcp_oidc_audience` (optional) is the `aud` it must
     carry; empty means `OIDC_CLIENT_ID` (`aud`, `azp` or `client_id`).
-    `mcp_oidc_client_id` (optional) replaces `OIDC_CLIENT_ID` in that rule
-    (the MCP client's own app registration); empty keeps `OIDC_CLIENT_ID`.
-    `mcp_oidc_scopes` (optional, whitespace-normalized, no fallback to
-    `OIDC_SCOPES`) is advertised as `scopes_supported` in the protected
-    resource metadata; empty omits the field. `mcp_oidc_issuer` (optional) is
+    `oidc_scopes` is also advertised as `scopes_supported` in the protected
+    resource metadata. `mcp_oidc_issuer` (optional) is
     the `iss` access tokens must carry when the provider issues tokens with an
     `iss` different from the discovery `issuer`; empty means the discovery
     `issuer`. JWKS, userinfo and the advertised authorization server still come
@@ -81,8 +78,6 @@ class Settings:
     oidc_client_secret: str = field(default="", repr=False)
     oidc_scopes: str = DEFAULT_OIDC_SCOPES
     mcp_oidc_audience: str = ""
-    mcp_oidc_client_id: str = ""
-    mcp_oidc_scopes: str = ""
     mcp_oidc_issuer: str = ""
     session_secret: str = field(default="", repr=False)
     pat_encryption_key: str = field(default="", repr=False)
@@ -118,8 +113,6 @@ class Settings:
             oidc_client_secret=(env.get("OIDC_CLIENT_SECRET") or "").strip(),
             oidc_scopes=" ".join((env.get("OIDC_SCOPES") or "").split()) or DEFAULT_OIDC_SCOPES,
             mcp_oidc_audience=(env.get("MCP_OIDC_AUDIENCE") or "").strip(),
-            mcp_oidc_client_id=(env.get("MCP_OIDC_CLIENT_ID") or "").strip(),
-            mcp_oidc_scopes=" ".join((env.get("MCP_OIDC_SCOPES") or "").split()),
             mcp_oidc_issuer=(env.get("MCP_OIDC_ISSUER") or "").strip(),
             session_secret=env.get("SESSION_SECRET") or "",
             pat_encryption_key=(env.get("PAT_ENCRYPTION_KEY") or "").strip(),

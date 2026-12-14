@@ -244,6 +244,7 @@ def test_metadata_is_public_and_correct_on_all_paths(running, idp, path):
         "authorization_servers": [ISSUER],
         "bearer_methods_supported": ["header"],
         "resource_name": "Planning Hub Release Plan",
+        "scopes_supported": ["openid", "email", "profile"],
     }
     assert response.headers["access-control-allow-origin"] == "*"
     assert response.headers["cache-control"] == "public, max-age=300"

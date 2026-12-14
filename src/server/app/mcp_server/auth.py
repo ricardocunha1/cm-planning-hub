@@ -80,14 +80,14 @@ def audience_matches(claims: Mapping[str, Any], settings: Settings) -> bool:
     list) must contain it. Otherwise `aud` must contain the MCP resource URL
     (`resource_url`, the RFC 8707 audience of MCP clients) or the client id, or
     `azp` or `client_id` must equal the client id. The client id is
-    `MCP_OIDC_CLIENT_ID` when set, else `OIDC_CLIENT_ID`."""
+    `OIDC_CLIENT_ID`."""
     aud = claims.get("aud")
     audiences = [aud] if isinstance(aud, str) else [a for a in aud if isinstance(a, str)] if isinstance(aud, list) else []
     if settings.mcp_oidc_audience:
         return settings.mcp_oidc_audience in audiences
     if settings.public_base_url and resource_url(settings) in audiences:
         return True
-    client_id = settings.mcp_oidc_client_id or settings.oidc_client_id
+    client_id = settings.oidc_client_id
     return bool(client_id) and (
         client_id in audiences or claims.get("azp") == client_id or claims.get("client_id") == client_id
     )
@@ -322,7 +322,7 @@ async def protected_resource_metadata(request: Request) -> Response:
     Public (no session, no CSRF), CORS-open and cacheable for 5 minutes. 404
     when `AUTH_ENABLED` is false; 503 `{errors: [str]}` when the provider's
     metadata cannot be fetched (not cached, so it recovers on its own).
-    `scopes_supported` is added only when `MCP_OIDC_SCOPES` is set.
+    `scopes_supported` is `OIDC_SCOPES` split on whitespace.
     """
     if request.method == "OPTIONS":
         return Response(status_code=204, headers=CORS_HEADERS)
@@ -343,9 +343,8 @@ async def protected_resource_metadata(request: Request) -> Response:
         "authorization_servers": [issuer],
         "bearer_methods_supported": ["header"],
         "resource_name": "Planning Hub Release Plan",
+        "scopes_supported": settings.oidc_scopes.split(),
     }
-    if settings.mcp_oidc_scopes:
-        document["scopes_supported"] = settings.mcp_oidc_scopes.split()
     return JSONResponse(
         content=document,
         headers={**CORS_HEADERS, "Cache-Control": "public, max-age=300"},
