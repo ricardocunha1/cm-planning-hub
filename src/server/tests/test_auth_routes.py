@@ -42,6 +42,7 @@ class FakeOidc:
     def __init__(self, claims=None, error: Exception | None = None):
         self.claims = claims if claims is not None else dict(CLAIMS)
         self.error = error
+        self.endpoint_info: dict = {}
         self.redirect_uri = None
         self.session_at_login = None
 
@@ -55,6 +56,9 @@ class FakeOidc:
         if self.error:
             raise self.error
         return {"userinfo": self.claims}
+
+    async def userinfo(self, token):
+        return self.endpoint_info
 
 
 class FakeDb:
@@ -150,6 +154,15 @@ def test_successful_callback_upserts_the_user_and_starts_a_session_with_only_the
     me = client.get("/api/auth/me")
     assert me.status_code == 200
     assert me.json() == {"id": 7, "name": "Ana", "email": "ana@example.com", "pictureUrl": "https://x/p.png"}
+
+def test_callback_takes_email_and_name_from_the_userinfo_endpoint_with_priority():
+    oidc = FakeOidc(claims={"sub": "ANA@EXAMPLE.COM"})
+    oidc.endpoint_info = {"sub": "ANA@EXAMPLE.COM", "email": "Ana@example.com", "name": "Ana Silva"}
+    client, _, db = build(oidc=oidc)
+    assert login(client).headers["location"] == "/"
+    assert db.users[7].sub == "ANA@EXAMPLE.COM"
+    assert db.users[7].email == "Ana@example.com"
+    assert db.users[7].name == "Ana Silva"
 
 
 def test_callback_replaces_the_login_session_data():

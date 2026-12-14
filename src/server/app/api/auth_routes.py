@@ -74,7 +74,18 @@ async def callback(
     _require_enabled(settings)
     try:
         token = await oidc.authorize_access_token(request)
-        profile = profile_from_claims(token.get("userinfo") or {}, settings.auth_allowed_email_domains)
+
+        # Fetch userinfo from the OIDC provider using the access token.
+        # We need this to get the name and email of the user.
+        endpoint_info = await oidc.userinfo(token=token)
+
+        claims = dict(token.get("userinfo") or {})
+        for key in ("email", "name"):
+            if endpoint_info.get(key):
+                claims[key] = endpoint_info[key]
+        token["userinfo"] = claims
+        
+        profile = profile_from_claims(claims, settings.auth_allowed_email_domains)
         user = await upsert_user(session, profile)
     except AuthError as exc:
         request.session.clear()
