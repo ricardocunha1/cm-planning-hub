@@ -23,6 +23,7 @@ from app.mcp_server import deps
 from app.mcp_server.errors import UNEXPECTED_ERROR
 from app.services import ado_backlog
 from app.services.plan_from_backlog import decisions_json_schema
+from mcp_credentials import saved_projects, saved_projects_over_http
 from mcp_helpers import db_provider
 
 HEADERS = {"Accept": "application/json, text/event-stream"}
@@ -47,21 +48,28 @@ def decisions(**overrides):
     return data
 
 
+PROJECT_URL = f"https://dev.azure.com/contoso/{PROJECT_NAME.replace(' ', '%20')}"
+SAVED = [(PROJECT_NAME, PROJECT_URL, PAT)]
+
+
 def connection():
-    return {
-        "source": "cloud",
-        "projectUrl": f"https://dev.azure.com/contoso/{PROJECT_NAME.replace(' ', '%20')}",
-        "scopeType": "area",
-        "scopePath": f"{PROJECT_NAME}\\Team A",
-    }
+    """The flat project and scope arguments of create, validate and ado_fetch_backlog."""
+    return {"projectName": PROJECT_NAME, "scopeType": "area", "scopePath": f"{PROJECT_NAME}\\Team A"}
 
 
 def create_args(**overrides):
-    return {"name": "Plan", "pat": PAT, "connection": connection(), **decisions(), **overrides}
+    return {"name": "Plan", **connection(), **decisions(), **overrides}
 
 
 def update_args(plan_id, **overrides):
-    return {"planId": plan_id, "pat": PAT, **decisions(), **overrides}
+    return {"planId": plan_id, **decisions(), **overrides}
+
+
+@pytest.fixture(autouse=True)
+def saved_project(monkeypatch):
+    """The user's saved Azure DevOps project (the PAT is never an argument)."""
+    with saved_projects_over_http(monkeypatch, LOCAL_SETTINGS, SAVED):
+        yield
 
 
 class Mcp:
@@ -171,7 +179,7 @@ def test_advertised_input_schema_is_usable_by_a_json_schema_validator(mcp, tool)
 
     walk(input_schema)
     assert refs and all(ref.startswith("#/$defs/") and ref.split("/")[-1] in input_schema["$defs"] for ref in refs)
-    arguments = {"name": "n", "planId": 1, "pat": PAT, "connection": connection(), **decisions()}
+    arguments = {"name": "n", "planId": 1, **connection(), **decisions()}
     arguments = {k: v for k, v in arguments.items() if k in input_schema["properties"]}
     validator = Draft202012Validator(input_schema)
     assert list(validator.iter_errors(arguments)) == []
@@ -185,7 +193,7 @@ def test_validate_reports_all_reference_errors_and_create_lists_the_same(mcp):
         epicOrder=[1, 1],
         assignments={"2": "zz"},
     )
-    result = mcp.ok("validate_release_plan", {"connection": connection(), **args})
+    result = mcp.ok("validate_release_plan", {**connection(), **args})
     assert result["valid"] is False
     text = "\n".join(result["errors"])
     for expected in ("duplicate milestone id", "epicOrder[1]", "assignments['2']"):
@@ -196,14 +204,14 @@ def test_validate_reports_all_reference_errors_and_create_lists_the_same(mcp):
 
 @pytest.mark.parametrize("value", [5, "not json", [], None])
 def test_malformed_decisions_are_a_clean_error_on_all_tools(mcp, value):
-    assert mcp.ok("validate_release_plan", {"connection": connection(), **decisions(milestones=value)})["valid"] is False
+    assert mcp.ok("validate_release_plan", {**connection(), **decisions(milestones=value)})["valid"] is False
     assert "invalid" in mcp.fail("create_release_plan", create_args(milestones=value))
     assert "invalid" in mcp.fail("update_release_plan", update_args(1, milestones=value))
 
 
 def test_missing_required_argument_is_a_tool_error_not_a_crash(mcp):
     result = mcp.raw("validate_release_plan", {})
-    assert result["isError"] is True and "connection" in result["content"][0]["text"]
+    assert result["isError"] is True and "projectName" in result["content"][0]["text"]
 
 
 def test_unknown_tool_and_bad_arguments_do_not_500(mcp):
@@ -226,7 +234,7 @@ def test_unexpected_error_is_generic_and_logged_server_side(mcp, monkeypatch, ca
 
     monkeypatch.setattr(plan_tools, "parse_decisions", boom)
     with caplog.at_level(logging.DEBUG):
-        message = mcp.fail("validate_release_plan", {"connection": connection(), **decisions()})
+        message = mcp.fail("validate_release_plan", {**connection(), **decisions()})
     assert UNEXPECTED_ERROR in message and "secret-internal-detail" not in message
     assert any(r.exc_info for r in caplog.records)
 
@@ -242,7 +250,7 @@ def test_database_down_maps_to_db_unavailable_for_every_db_tool(mcp):
         with deps.override_providers(ado_client=_serve(_fake_ado())):
             assert DB_UNAVAILABLE in mcp.fail("create_release_plan", create_args())
         # validate does not need the database
-        assert mcp.ok("validate_release_plan", {"connection": connection(), **decisions()})["valid"] is True
+        assert mcp.ok("validate_release_plan", {**connection(), **decisions()})["valid"] is True
 
 
 # --- plans with PostgreSQL ---------------------------------------------------------------------
@@ -341,7 +349,7 @@ def test_invalid_decisions_and_ado_failures_store_nothing_and_validate_stores_no
         assert PAT not in stack.fail("create_release_plan", create_args())
     with deps.override_providers(ado_client=_serve(_fake_ado())):
         assert "unknown Feature id" in stack.fail("create_release_plan", create_args(assignments={"99": None}))
-    assert stack.ok("validate_release_plan", {"connection": connection(), **decisions()})["valid"] is True
+    assert stack.ok("validate_release_plan", {**connection(), **decisions()})["valid"] is True
     assert stack.ok("list_release_plans", {})["total"] == 0
 
 
@@ -390,15 +398,15 @@ def _fake_ado(**kwargs):
 
 
 def _ado_args(**overrides):
-    args = {
-        "source": "cloud",
-        "projectUrl": f"https://dev.azure.com/contoso/{PROJECT_NAME.replace(' ', '%20')}",
-        "pat": PAT,
-        "scopeType": "area",
-        "scopePath": f"{PROJECT_NAME}\\Team A",
-    }
+    args = connection()
     args.update(overrides)
     return args
+
+
+def _rest_ado_args():
+    """The same request for `POST /api/ado/backlog`, which takes the URL and a PAT."""
+    return {"source": "cloud", "projectUrl": PROJECT_URL, "pat": PAT, "scopeType": "area",
+            "scopePath": connection()["scopePath"]}
 
 
 def _serve(handler):
@@ -424,7 +432,7 @@ def test_ado_fetch_backlog_over_http_equals_the_rest_route(mcp, fixed_clock):
         result = mcp.ok("ado_fetch_backlog", _ado_args())
     app.dependency_overrides[get_ado_http_client] = rest_client
     try:
-        rest = mcp.client.post("/api/ado/backlog", json=_ado_args())
+        rest = mcp.client.post("/api/ado/backlog", json=_rest_ado_args())
     finally:
         app.dependency_overrides.pop(get_ado_http_client, None)
     assert rest.status_code == 200, rest.text
@@ -435,11 +443,13 @@ def test_ado_fetch_backlog_over_http_equals_the_rest_route(mcp, fixed_clock):
 
 def test_ado_fetch_backlog_allowlist_and_field_errors(mcp):
     with deps.override_providers(ado_client=_serve(_fake_ado())):
-        blocked = mcp.fail("ado_fetch_backlog", _ado_args(projectUrl="https://evil.example.com/org/Proj"))
+        with saved_projects(LOCAL_SETTINGS, [(PROJECT_NAME, "https://evil.example.com/org/Proj", PAT)], user=None):
+            blocked = mcp.fail("ado_fetch_backlog", _ado_args())
         assert "evil.example.com" in blocked or "allowed" in blocked.lower() or "host" in blocked.lower()
-        assert mcp.fail("ado_fetch_backlog", _ado_args(source="other"))
+        unknown = mcp.fail("ado_fetch_backlog", _ado_args(projectName="Nope"))
+        assert "'Nope' is not saved" in unknown and PROJECT_NAME in unknown
         assert mcp.fail("ado_fetch_backlog", _ado_args(scopePath=" "))
-        assert mcp.fail("ado_fetch_backlog", _ado_args(pat=" "))
+        assert mcp.fail("ado_fetch_backlog", _ado_args(scopeType="other"))
 
 
 def test_pat_is_in_no_result_error_or_log_at_any_level(mcp, fixed_clock, caplog):
@@ -455,7 +465,7 @@ def test_pat_is_in_no_result_error_or_log_at_any_level(mcp, fixed_clock, caplog)
             fake = _fake_ado(failures={"any": kind})
             with deps.override_providers(ado_client=_serve(fake)):
                 texts.append(mcp.fail("ado_fetch_backlog", _ado_args()))
-    texts.append(mcp.fail("ado_fetch_backlog", _ado_args(projectUrl="https://evil.example.com/o/P")))
+    texts.append(mcp.fail("ado_fetch_backlog", _ado_args(projectName="Nope")))
     texts.append(mcp.fail("ado_fetch_backlog", _ado_args(scopePath="")))
 
     def explode(*a, **k):

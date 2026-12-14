@@ -479,6 +479,17 @@ Added: `test_mcp_build_integration.py` (DB-gated integration, ~100 bad-argument 
 Final: compileall clean; pytest 1244 passed / 79 skipped without a DB, 1322 passed /
 1 skipped with Postgres 17 (database `planninghub`). Client untouched. Nothing committed.
 
+## Update 2026-12-14: no PAT argument (saved projects)
+
+The tools no longer take a PAT. `create_release_plan` and `validate_release_plan` take the flat arguments
+`projectName`, `scopeType`, `scopePath` (like `ado_fetch_backlog`; no `connection` object); the project URL and
+the PAT come from the signed-in user's saved `AdoCredential` (`mcp_server/projects.py`,
+`credentials.resolve_project`). `update_release_plan` finds the PAT by the stored
+`source.projectUrl`. The stored board `source` is unchanged; `source` is derived from the
+URL. An unknown project lists the saved names; with auth disabled the tools fail with a
+clear error. The Tool contract above and Phase 5 describe the earlier PAT-argument shape;
+`specs/mcp_server.md` is current.
+
 ## Final Recap
 An MCP server is mounted at `/api/mcp` in the existing FastAPI server (Streamable HTTP, stateless, JSON responses, no authentication, as the REST API). Six tools: `list_release_plans`, `get_release_plan`, `validate_release_plan`, `create_release_plan`, `update_release_plan` and `ado_fetch_backlog`; one resource, `release-plan://schema` (also advertised as the `state` input schema). A new strict validator (`services/plan_board.py`) guarantees that every stored board satisfies `normalizePlan(board) == board` and carries the ADO `source`, so Sync from ADO works; REST keeps its shallow check. ADO backlog descriptions are now truncated to `ADO_DESCRIPTION_MAX_CHARS` (default 2000) for both REST and MCP. New settings: `MCP_ALLOWED_HOSTS`, `PUBLIC_BASE_URL`, `ADO_DESCRIPTION_MAX_CHARS`. No production client code changed. Accepted limitations: no auth, the PAT passes through the agent's conversation, last write wins (close the board while an agent edits), and a valid board may differ from a UI-created one because the workflow lives in a skill, not on the server. Minor findings from phases 1-3 remain listed in their summaries (notably the use of the private `_tool_manager` SDK API: consider pinning `mcp<2.4`).
 

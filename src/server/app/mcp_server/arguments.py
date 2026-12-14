@@ -1,32 +1,24 @@
-"""Argument handling for the MCP tools that take a Personal Access Token.
+"""Argument handling for the MCP tools that call Azure DevOps.
 
 The SDK validates a tool's arguments before the tool runs, and its error text
-echoes (part of) the argument values, the PAT included. These tools therefore
-declare every argument as `Any` with a `None` default, so the SDK can never
-reject a call, check the arguments themselves (`pat_value`, `text_error`, ...)
-and advertise the real input schema with `advertise_schema`."""
+echoes (part of) the argument values. These tools therefore declare every
+argument as `Any` with a `None` default, so the SDK can never reject a call,
+check the arguments themselves (`text_error`, ...) and advertise the real
+input schema with `advertise_schema`."""
 
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
-from pydantic import SecretStr
 
-PAT_SCHEMA: dict[str, Any] = {
-    "type": "string",
-    "format": "password",
-    "writeOnly": True,
-    "description": "Personal Access Token with read access to work items; used for this call only.",
+
+CONNECTION_PROPERTIES: dict[str, dict[str, Any]] = {
+    "projectName": {
+        "type": "string",
+        "description": "The name of one of the user's saved Azure DevOps projects (Settings); ask the user.",
+    },
+    "scopeType": {"type": "string", "enum": ["area", "iteration"], "description": '"area" or "iteration".'},
+    "scopePath": {"type": "string", "description": "The Area or Iteration path, e.g. `Project\\Team A`."},
 }
-
-
-def pat_value(value: Any) -> tuple[SecretStr | None, list[str]]:
-    """The PAT as a `SecretStr`, or the error for a missing or non-text value.
-    A blank PAT is left to the connection checks. No error echoes the value."""
-    if value is None:
-        return None, ["pat: is required"]
-    if not isinstance(value, str):
-        return None, ["pat: must be a string"]
-    return SecretStr(value), []
 
 
 def text_error(argument: str, value: Any, *, required: bool) -> str | None:

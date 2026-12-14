@@ -15,7 +15,6 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from app.services.ado_url import AdoUrlError, parse_project_url
 from app.services.plan_board import (
     ADO_SYSTEM,
     NO_EPIC_ID,
@@ -32,27 +31,24 @@ from app.services.plan_board import (
 )
 
 _INPUT_CONFIG = ConfigDict(extra="forbid", strict=True)
-
-
-class Connection(BaseModel):
-    """The Azure DevOps connection of a plan (never the PAT)."""
-
-    model_config = _INPUT_CONFIG
-
-    source: Annotated[Literal["onprem", "cloud"], Field(description='"onprem" (Azure DevOps Server) or "cloud" (dev.azure.com).')]
-    projectUrl: Annotated[NonBlank, Field(description="The project URL, e.g. https://dev.azure.com/org/Project.")]
-    scopeType: Annotated[Literal["area", "iteration"], Field(description='"area" or "iteration".')]
-    scopePath: Annotated[NonBlank, Field(description="The Area or Iteration path, e.g. `Project\\Team A`.")]
+# The arguments that name the saved project and scope (create and validate only).
+CONNECTION_FIELDS = ("projectName", "scopeType", "scopePath")
 
 
 class PlanDecisions(BaseModel):
-    """What the agent decides; `connection` is absent when updating a plan
-    (the stored one is used)."""
+    """What the agent decides. `projectName`, `scopeType` and `scopePath` (the
+    saved Azure DevOps project and the scope) are absent when updating a plan
+    (the stored connection is used)."""
 
     model_config = _INPUT_CONFIG
 
-    connection: Connection | None = Field(
-        default=None, description="The Azure DevOps source and scope the board is built from (never the PAT)."
+    projectName: NonBlank | None = Field(
+        default=None,
+        description="The name of one of the user's saved Azure DevOps projects (Settings); ask the user.",
+    )
+    scopeType: Literal["area", "iteration"] | None = Field(default=None, description='"area" or "iteration".')
+    scopePath: NonBlank | None = Field(
+        default=None, description="The Area or Iteration path, e.g. `Project\\Team A`."
     )
     mode: Literal["releases", "sprints"] = Field(
         default="releases",
@@ -100,38 +96,36 @@ def _normalize_assignments(value: Any) -> tuple[Any, list[str]]:
     return result, errors
 
 
-def parse_decisions(raw: Mapping[str, Any], allowed_hosts: Iterable[str], *, with_connection: bool) -> DecisionsResult:
+def parse_decisions(raw: Mapping[str, Any], *, with_connection: bool) -> DecisionsResult:
     """Validate the agent's decisions offline, listing every error at once.
 
     Checks the structure, duplicate milestone / flag ids, flag `afterMsId`
     references, flags only in `sprints` mode, assignment values referencing
-    existing milestones, duplicate `epicOrder` entries and the connection host
-    allowlist. Whether Feature / Epic ids exist needs the backlog and is
+    existing milestones and duplicate `epicOrder` entries. Whether Feature / Epic ids exist needs the backlog and is
     checked by `build_board`. The input is never mutated.
 
     Args:
-        raw: `{connection?, mode?, milestones, flags?, epicOrder, assignments}`.
-        allowed_hosts: Host allowlist for `connection.projectUrl`.
-        with_connection: Whether `connection` is required.
+        raw: `{projectName?, scopeType?, scopePath?, mode?, milestones, flags?, epicOrder, assignments}`.
+        with_connection: Whether `projectName`, `scopeType` and `scopePath` are required.
     """
     assignments, errors = _normalize_assignments(raw.get("assignments"))
     data = {**raw, "assignments": assignments} if "assignments" in raw else dict(raw)
-    if with_connection and data.get("connection") is None:
-        errors.append("connection: is required")
+    if with_connection:
+        errors.extend(f"{key}: is required" for key in CONNECTION_FIELDS if data.get(key) is None)
     decisions: PlanDecisions | None = None
     try:
         decisions = PlanDecisions.model_validate(data)
     except ValidationError as exc:
         errors.extend(structural_errors(exc))
     if decisions is not None:
-        errors.extend(_reference_errors(decisions, tuple(allowed_hosts)))
+        errors.extend(_reference_errors(decisions))
     errors = list(dict.fromkeys(errors))
     if errors or decisions is None:
         return DecisionsResult(errors=errors)
     return DecisionsResult(decisions=decisions)
 
 
-def _reference_errors(decisions: PlanDecisions, allowed_hosts: tuple[str, ...]) -> list[str]:
+def _reference_errors(decisions: PlanDecisions) -> list[str]:
     errors: list[str] = []
     milestone_ids: dict[str, int] = {}
     for i, ms in enumerate(decisions.milestones):
@@ -171,11 +165,6 @@ def _reference_errors(decisions: PlanDecisions, allowed_hosts: tuple[str, ...]) 
                 "use the id of an entry in milestones, or null for Unplanned"
             )
 
-    if decisions.connection is not None:
-        try:
-            parse_project_url(decisions.connection.source, decisions.connection.projectUrl, allowed_hosts)
-        except AdoUrlError as exc:
-            errors.append(f"connection.projectUrl: {exc}")
     return errors
 
 
@@ -325,5 +314,10 @@ def build_board(
 
 def decisions_json_schema() -> dict[str, Any]:
     """The JSON Schema of the agent's decisions (self-contained: definitions
-    live in `$defs`); what `get_release_plan_schema` returns."""
-    return PlanDecisions.model_json_schema(by_alias=True, mode="validation")
+    live in `$defs`); what `get_release_plan_schema` returns. The project and
+    scope arguments (`CONNECTION_FIELDS`) are not part of it: they are plain
+    arguments of create and validate."""
+    schema = PlanDecisions.model_json_schema(by_alias=True, mode="validation")
+    for key in CONNECTION_FIELDS:
+        schema["properties"].pop(key, None)
+    return schema

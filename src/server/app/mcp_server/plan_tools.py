@@ -2,29 +2,30 @@
 "Tool contract"). They call `app/services` directly; results use the REST
 API's camelCase names. The agent sends only its decisions; create and update
 fetch the backlog from Azure DevOps and build the board
-(`services/plan_from_backlog`). The PAT is a `SecretStr` from the moment the
-arguments are validated and is never logged, stored or returned."""
+(`services/plan_from_backlog`). The tools take no PAT: the connection and the
+PAT come from the user's saved projects (`mcp_server/projects`); the PAT is a
+`SecretStr`, never logged, stored or returned."""
 
 from typing import Annotated, Any
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
-from pydantic import Field, SecretStr, ValidationError
+from pydantic import Field, SecretStr
 
 from app.config import get_settings
-from app.mcp_server import deps
-from app.mcp_server.arguments import PAT_SCHEMA, advertise_schema, integer_error, pat_value, text_error
+from app.mcp_server import deps, projects
+from app.mcp_server.arguments import CONNECTION_PROPERTIES, advertise_schema, integer_error, text_error
 from app.mcp_server.errors import error_text, guarded
 from app.schemas import AdoBacklogRequest, PlanDetail, PlanSummary
 from app.services import plans
 from app.services.ado_backlog import fetch_backlog, scope_field_errors
 from app.services.ado_client import UNEXPECTED_RESPONSE, AdoError
 from app.services.ado_http import ado_client
-from app.services.ado_url import AdoUrlError, connection_field_errors
+from app.services.ado_url import SOURCES, AdoUrlError, connection_field_errors
 from app.services.plan_board import validate_board
 from app.services.plan_from_backlog import (
-    Connection,
+    CONNECTION_FIELDS,
     PlanDecisions,
     build_board,
     decisions_json_schema,
@@ -35,8 +36,8 @@ from app.services.plans import PLAN_STATE_SCHEMA, PLAN_PAGE_SIZE, plan_field_err
 # Arguments of the tools that take the agent's decisions, advertised with the
 # schema of `PlanDecisions`.
 DECISION_TOOLS = {
-    "validate_release_plan": ("connection", "mode", "milestones", "flags", "epicOrder", "assignments"),
-    "create_release_plan": ("connection", "mode", "milestones", "flags", "epicOrder", "assignments"),
+    "validate_release_plan": (*CONNECTION_FIELDS, "mode", "milestones", "flags", "epicOrder", "assignments"),
+    "create_release_plan": (*CONNECTION_FIELDS, "mode", "milestones", "flags", "epicOrder", "assignments"),
     "update_release_plan": ("mode", "milestones", "flags", "epicOrder", "assignments"),
 }
 
@@ -57,18 +58,20 @@ GET_DESCRIPTION = (
 )
 VALIDATE_DESCRIPTION = (
     "Check your decisions for a Release Plan offline, without calling Azure DevOps and without storing "
-    "anything. Takes the same decisions as create_release_plan (connection, mode, milestones, flags, "
-    "epicOrder, assignments; no PAT). Returns {valid: true} or {valid: false, errors} listing every "
+    "anything. Takes the same decisions as create_release_plan (projectName, scopeType, scopePath, mode, "
+    "milestones, flags, epicOrder, assignments). Returns {valid: true} or {valid: false, errors} listing every "
     "problem at once: structure, duplicate milestone or flag ids, flag and assignment references to "
-    "milestones, flags outside `sprints` mode, repeated epicOrder entries and the allowed Azure DevOps "
-    "hosts. Epic and Feature ids can only be checked against the backlog, so unknown ids are reported by "
+    "milestones, flags outside `sprints` mode, repeated epicOrder entries. There is no PAT "
+    "argument, and the saved project name is not looked up here. Epic and "
+    "Feature ids can only be checked against the backlog, so unknown ids are reported by "
     "create_release_plan and update_release_plan, not here. The format is the input schema, also "
     "returned by get_release_plan_schema."
 )
 SCHEMA_DESCRIPTION = (
     "Return the JSON Schema of the decisions accepted by validate_release_plan, create_release_plan and "
-    "update_release_plan: connection, mode, milestones, flags, epicOrder and assignments. Uniqueness and "
-    "references between ids and the host allowlist are checked by validate_release_plan, not by the schema."
+    "update_release_plan: mode, milestones, flags, epicOrder and assignments (create and validate also take the "
+    "flat arguments projectName, scopeType and scopePath, which are not part of this schema). Uniqueness and "
+    "references between ids are checked by validate_release_plan, not by the schema."
 )
 _DECISIONS = (
     "You decide only the milestones, the flags (sprints mode), the order of the Epics (`epicOrder`, the "
@@ -81,22 +84,24 @@ _DECISIONS = (
 )
 CREATE_DESCRIPTION = (
     "Store a new Release Plan built from an Azure DevOps backlog and return its summary with the "
-    "`boardUrl` to give to the user. " + _DECISIONS + " Needs the Personal Access Token: ask the user, it "
-    "is used for this call only and is never stored or logged. The plan's project type and name come from "
-    "`connection.source` and the project returned by Azure DevOps, and the board is named `name`. "
+    "`boardUrl` to give to the user. " + _DECISIONS + " There is no PAT argument: ask the user for the "
+    "name of one of their saved Azure DevOps projects (`projectName`, case-insensitive) and the scope (`scopeType`, `scopePath`); the "
+    "server reads the project URL and the PAT from the user's saved projects, and the error lists the saved "
+    "names when it is not found. The plan's project type and name come from that project and what Azure "
+    "DevOps returns, and the board is named `name`. "
     "Nothing is stored when Azure DevOps or the decisions fail; every decision error is listed at once."
 )
 UPDATE_DESCRIPTION = (
     "Replace the board of a stored Release Plan (last write wins) and return its summary with the "
     "`boardUrl`. `planId` is the internal `id` from list_release_plans or get_release_plan, never "
     "shown to the user. " + _DECISIONS + " The connection is the stored one, so it is not sent; the plan's "
-    "project cannot change. The update is a full replace of your decisions and a sync with Azure DevOps: "
+    "project cannot change. There is no PAT argument: the PAT is the one the user saved for the plan's project, "
+    "and the error lists their saved projects when it is missing. The update is a full replace of your decisions and a sync with Azure DevOps: "
     "titles, states, sizes, descriptions and iterations are refreshed and items no longer in scope "
     "disappear. Call get_release_plan first and resend the assignments, milestones and flags you keep, "
     "because Features absent from `assignments` become Unplanned; drop the assignments of Features that left "
     "the backlog (get_release_plan still returns them), and the error listing unknown "
-    "Feature ids tells you which. `mode` defaults to `releases` and `flags` to none. Needs the Personal Access Token (used for this call only, never stored or "
-    "logged). A null `name` keeps the stored name. An open board in the browser does not refresh and "
+    "Feature ids tells you which. `mode` defaults to `releases` and `flags` to none. A null `name` keeps the stored name. An open board in the browser does not refresh and "
     "its autosave can overwrite this update, so ask the user to close the board in the browser before "
     "updating."
 )
@@ -108,9 +113,6 @@ _REPLACE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentH
 # The decision arguments are declared `Any` and advertised with the schema of
 # `PlanDecisions`, so the SDK never rejects a malformed one itself:
 # `parse_decisions` reports every error at once.
-_CONNECTION = Field(
-    description="The Azure DevOps source and scope: {source: onprem|cloud, projectUrl, scopeType: area|iteration, scopePath}."
-)
 _MODE = Field(description='"releases" (default) or "sprints"; flags need "sprints".')
 _MILESTONES = Field(description="Board rows in order: [{id, name, date?, color?}].")
 _FLAGS = Field(description='Milestone flags [{id?, name?, date?, afterMsId}], "sprints" mode only; default none.')
@@ -165,13 +167,14 @@ def _text(value: Any) -> str:
 
 
 def _raw_decisions(
-    connection: Any, mode: Any, milestones: Any, flags: Any, epic_order: Any, assignments: Any
+    project_name: Any, scope_type: Any, scope_path: Any, mode: Any, milestones: Any, flags: Any, epic_order: Any, assignments: Any
 ) -> dict[str, Any]:
     """The tool arguments as the dict `parse_decisions` takes; an argument
     that is missing (None) is left out, so the model reports it as required or
     applies its default."""
     raw = {
-        "connection": connection, "mode": mode, "milestones": milestones,
+        "projectName": project_name, "scopeType": scope_type, "scopePath": scope_path,
+        "mode": mode, "milestones": milestones,
         "flags": flags, "epicOrder": epic_order, "assignments": assignments,
     }
     return {key: value for key, value in raw.items() if value is not None}
@@ -186,15 +189,14 @@ async def _hydrated_board(
         ToolError: for a bad connection field, an Azure DevOps failure, ids
             not in the backlog or a board that fails validation.
     """
-    data = {**connection, "pat": pat.get_secret_value()}
-    errors = connection_field_errors(data) + scope_field_errors(data)
+    errors = connection_field_errors(connection, pat_required=False) + scope_field_errors(connection)
     if errors:
         raise ToolError("\n".join(errors))
-    payload = AdoBacklogRequest.model_validate({**connection, "pat": pat})
+    payload = AdoBacklogRequest.model_validate(connection)
     settings = get_settings()
     try:
         async with deps.ado_http() as http:
-            project, client = ado_client(payload, settings, http)
+            project, client = ado_client(payload, settings, http, pat.get_secret_value())
             backlog = await fetch_backlog(
                 client, project, payload.scope_type, payload.scope_path, settings.ado_description_max_chars
             )
@@ -244,15 +246,17 @@ async def get_release_plan_schema() -> dict[str, Any]:
 
 @guarded()
 async def validate_release_plan(
-    connection: Annotated[Any, _CONNECTION],
+    projectName: Annotated[Any, Field(description=CONNECTION_PROPERTIES["projectName"]["description"])],
+    scopeType: Annotated[Any, Field(description=CONNECTION_PROPERTIES["scopeType"]["description"])],
+    scopePath: Annotated[Any, Field(description=CONNECTION_PROPERTIES["scopePath"]["description"])],
     milestones: Annotated[Any, _MILESTONES],
     epicOrder: Annotated[Any, _EPIC_ORDER],
     assignments: Annotated[Any, _ASSIGNMENTS],
     mode: Annotated[Any, _MODE] = "releases",
     flags: Annotated[Any, _FLAGS] = None,
 ) -> dict[str, Any]:
-    raw = _raw_decisions(connection, mode, milestones, flags, epicOrder, assignments)
-    result = parse_decisions(raw, get_settings().ado_allowed_hosts, with_connection=True)
+    raw = _raw_decisions(projectName, scopeType, scopePath, mode, milestones, flags, epicOrder, assignments)
+    result = parse_decisions(raw, with_connection=True)
     if result.errors:
         return {"valid": False, "errors": result.errors}
     return {"valid": True}
@@ -274,21 +278,23 @@ def _name_errors(name: Any, *, required: bool) -> list[str]:
 @guarded(log_messages=False)
 async def create_release_plan(
     name: Any = None,
-    pat: Any = None,
-    connection: Any = None,
+    projectName: Any = None,
+    scopeType: Any = None,
+    scopePath: Any = None,
     milestones: Any = None,
     epicOrder: Any = None,
     assignments: Any = None,
     mode: Any = None,
     flags: Any = None,
 ) -> dict[str, Any]:
-    secret, pat_errors = pat_value(pat)
-    raw = _raw_decisions(connection, mode, milestones, flags, epicOrder, assignments)
-    parsed = parse_decisions(raw, get_settings().ado_allowed_hosts, with_connection=True)
-    errors = _name_errors(name, required=True) + pat_errors + parsed.errors
-    if errors or parsed.decisions is None or secret is None or parsed.decisions.connection is None:
+    raw = _raw_decisions(projectName, scopeType, scopePath, mode, milestones, flags, epicOrder, assignments)
+    parsed = parse_decisions(raw, with_connection=True)
+    errors = _name_errors(name, required=True) + parsed.errors
+    decisions = parsed.decisions
+    if errors or decisions is None or decisions.projectName is None:
         raise ToolError(error_text(errors))
-    board = await _hydrated_board(name.strip(), secret, parsed.decisions.connection.model_dump(), parsed.decisions)
+    resolved, pat = await projects.resolve_connection(decisions.projectName, decisions.scopeType, decisions.scopePath)
+    board = await _hydrated_board(name.strip(), pat, resolved, decisions)
     source = board["source"]
     async with deps.db_session() as session:
         plan = await plans.create_plan(session, name, source["kind"], source["project"], board, deps.current_user_id())
@@ -304,24 +310,25 @@ def _stored_connection(stored: PlanDetail) -> dict[str, str]:
     source = stored.state.get("source") if isinstance(stored.state, dict) else None
     if not isinstance(source, dict):
         raise ToolError(STORED_CONNECTION_INVALID)
-    try:
-        connection = Connection.model_validate(
-            {
-                "source": source.get("kind"),
-                "projectUrl": source.get("projectUrl"),
-                "scopeType": source.get("scopeType"),
-                "scopePath": source.get("scopePath"),
-            }
-        )
-    except ValidationError:
-        raise ToolError(STORED_CONNECTION_INVALID) from None
-    return connection.model_dump()
+    connection = {
+        "source": source.get("kind"),
+        "projectUrl": source.get("projectUrl"),
+        "scopeType": source.get("scopeType"),
+        "scopePath": source.get("scopePath"),
+    }
+    valid = (
+        connection["source"] in SOURCES
+        and connection["scopeType"] in ("area", "iteration")
+        and all(isinstance(connection[k], str) and connection[k].strip() for k in ("projectUrl", "scopePath"))
+    )
+    if not valid:
+        raise ToolError(STORED_CONNECTION_INVALID)
+    return connection
 
 
 @guarded(log_messages=False)
 async def update_release_plan(
     planId: Any = None,
-    pat: Any = None,
     milestones: Any = None,
     epicOrder: Any = None,
     assignments: Any = None,
@@ -329,23 +336,22 @@ async def update_release_plan(
     mode: Any = None,
     flags: Any = None,
 ) -> dict[str, Any]:
-    secret, pat_errors = pat_value(pat)
-    raw = _raw_decisions(None, mode, milestones, flags, epicOrder, assignments)
-    parsed = parse_decisions(raw, get_settings().ado_allowed_hosts, with_connection=False)
+    raw = _raw_decisions(None, None, None, mode, milestones, flags, epicOrder, assignments)
+    parsed = parse_decisions(raw, with_connection=False)
     errors = (
         _argument_errors(integer_error("planId", planId))
         + _name_errors(name, required=False)
-        + pat_errors
         + parsed.errors
     )
-    if errors or parsed.decisions is None or secret is None:
+    if errors or parsed.decisions is None:
         raise ToolError(error_text(errors))
-    decisions, pat = parsed.decisions, secret
+    decisions = parsed.decisions
     async with deps.db_session() as session:
         stored = await plans.get_plan(session, planId, deps.current_user_id())
     if stored is None:
         raise _not_found(planId)
     connection = _stored_connection(stored)
+    pat = await projects.pat_for_stored_connection(connection, stored.project_name)
     final_name = stored.name if name is None else name.strip()
     board = await _hydrated_board(final_name, pat, connection, decisions)
     source = board["source"]
@@ -369,17 +375,12 @@ def _advertise_decision_schemas(server: MCPServer) -> None:
     schema = decisions_json_schema()
     defs = schema.get("$defs", {})
     properties = schema["properties"]
-    # `connection` is optional in the model (update does not take it) but
-    # required in the tools that advertise it.
-    properties["connection"] = {
-        "$ref": "#/$defs/Connection",
-        "description": properties["connection"]["description"],
-    }
+    properties.update(CONNECTION_PROPERTIES)
     extras = {
-        "create_release_plan": {"name": NAME_SCHEMA, "pat": PAT_SCHEMA},
-        "update_release_plan": {"planId": PLAN_ID_SCHEMA, "pat": PAT_SCHEMA, "name": UPDATE_NAME_SCHEMA},
+        "create_release_plan": {"name": NAME_SCHEMA},
+        "update_release_plan": {"planId": PLAN_ID_SCHEMA, "name": UPDATE_NAME_SCHEMA},
     }
-    first = {"create_release_plan": ["name", "pat"], "update_release_plan": ["planId", "pat"]}
+    first = {"create_release_plan": ["name"], "update_release_plan": ["planId"]}
     for tool_name, arguments in DECISION_TOOLS.items():
         shared = {argument: dict(properties[argument]) for argument in arguments}
         required = first.get(tool_name, []) + [a for a in arguments if a not in ("mode", "flags")]

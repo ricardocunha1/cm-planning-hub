@@ -4,7 +4,7 @@ client, with fake Azure DevOps and an in-memory plan store (no database)."""
 import base64
 import copy
 import logging
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
 
@@ -17,9 +17,9 @@ from app.mcp_server import ado_tools, deps, plan_tools
 from app.mcp_server.errors import UNEXPECTED_ERROR
 from app.schemas import PlanDetail, PlanSummary
 from app.services.ado_client import PAT_REJECTED
-from app.services.ado_url import PAT_REQUIRED
 from app.services.plan_from_backlog import decisions_json_schema
 from app.services.plans import NAME_INVALID_CHARS, NAME_REQUIRED, NAME_TOO_LONG
+from mcp_credentials import saved_projects
 from mcp_helpers import call, failure, ok, run_client, wire
 
 PAT = "SeCrEt-pat-ZZ9-0123456789abcdef"
@@ -38,7 +38,8 @@ TOOLS = {
     "ado_fetch_backlog",
     "get_release_plan_schema",
 }
-CONNECTION = {"source": "cloud", "projectUrl": URL, "scopeType": "area", "scopePath": SCOPE}
+CONNECTION = {"projectName": PROJECT_NAME, "scopeType": "area", "scopePath": SCOPE}
+SAVED = [(PROJECT_NAME, URL, PAT)]
 # synthetic_backlog(): Epics 101 (Feature 102) and 201 (Feature 103), orphan Features 104 and 105
 DECISIONS = {
     "milestones": [{"id": "ms_a", "name": "MVP"}, {"id": "ms_b", "name": "GA"}],
@@ -48,15 +49,15 @@ DECISIONS = {
 
 
 def create_args(**overrides: Any) -> dict[str, Any]:
-    return {"name": "My plan", "pat": PAT, "connection": dict(CONNECTION), **copy.deepcopy(DECISIONS), **overrides}
+    return {"name": "My plan", **CONNECTION, **copy.deepcopy(DECISIONS), **overrides}
 
 
 def update_args(plan_id: int = 1, **overrides: Any) -> dict[str, Any]:
-    return {"planId": plan_id, "pat": PAT, **copy.deepcopy(DECISIONS), **overrides}
+    return {"planId": plan_id, **copy.deepcopy(DECISIONS), **overrides}
 
 
 def validate_args(**overrides: Any) -> dict[str, Any]:
-    return {"connection": dict(CONNECTION), **copy.deepcopy(DECISIONS), **overrides}
+    return {**CONNECTION, **copy.deepcopy(DECISIONS), **overrides}
 
 
 @pytest.fixture(autouse=True)
@@ -115,8 +116,9 @@ def store(monkeypatch):
         yield fake
 
 
-def use(fake: FakeAdo | None = None):
-    """Serve fake ADO to the tools through the `deps` seam."""
+def use(fake: FakeAdo | None = None, *, user: int | None = 1, saved: list[tuple[str, str, str]] | None = None):
+    """Serve fake ADO to the tools through the `deps` seam, as `user` (None =
+    authentication disabled) with `saved` projects (default: the Fabrikam one)."""
     handler = fake or FakeAdo()
 
     @asynccontextmanager
@@ -124,7 +126,10 @@ def use(fake: FakeAdo | None = None):
         async with mock_http_client(handler) as http:
             yield http
 
-    return deps.override_providers(ado_client=provider)
+    stack = ExitStack()
+    stack.enter_context(saved_projects(SETTINGS, SAVED if saved is None else saved, user=user))
+    stack.enter_context(deps.override_providers(ado_client=provider))
+    return stack
 
 
 def assert_no_pat(text: str) -> None:
@@ -153,7 +158,7 @@ def test_every_tool_has_an_actionable_description():
     tools = tools_by_name()
     assert all(len(tool.description or "") > 80 for tool in tools.values())
     assert "close the board" in tools["update_release_plan"].description
-    assert "never stored" in tools["ado_fetch_backlog"].description
+    assert "no PAT" in tools["ado_fetch_backlog"].description.replace("There is no PAT argument", "no PAT")
     assert "never guess" in tools["ado_fetch_backlog"].description
 
 
@@ -161,7 +166,8 @@ def test_create_and_update_descriptions_explain_the_slim_contract():
     tools = tools_by_name()
     for name in ("create_release_plan", "update_release_plan"):
         text = tools[name].description
-        assert "never retype" in text and "ado_fetch_backlog" in text and "Personal Access Token" in text
+        assert "never retype" in text and "ado_fetch_backlog" in text and "Personal Access Token" not in text
+        assert "There is no PAT argument" in text
     update = tools["update_release_plan"].description
     assert "get_release_plan first" in update and "Unplanned" in update and "full replace" in update
     assert "Epic and Feature ids can only be checked" in tools["validate_release_plan"].description
@@ -176,22 +182,27 @@ def test_decision_tools_advertise_the_slim_input_schema(tool):
     assert all(properties[argument].get("description") for argument in properties)
     assert properties["mode"]["enum"] == ["releases", "sprints"]
     assert properties["milestones"]["items"] == {"$ref": "#/$defs/Milestone"}
-    assert {"Milestone", "Flag", "Connection"} <= set(schema["$defs"])
-    assert ("connection" in properties) == (tool != "update_release_plan")
-    if "connection" in properties:
-        assert properties["connection"]["$ref"] == "#/$defs/Connection"
-        assert schema["$defs"]["Connection"]["properties"]["scopeType"]["enum"] == ["area", "iteration"]
+    assert {"Milestone", "Flag"} <= set(schema["$defs"]) and "Connection" not in schema["$defs"]
+    assert "connection" not in properties
+    assert all((name in properties) == (tool != "update_release_plan") for name in ("projectName", "scopeType", "scopePath"))
+    if tool != "update_release_plan":
+        assert properties["scopeType"]["enum"] == ["area", "iteration"]
+        assert {"projectName", "scopeType", "scopePath"} <= set(schema["required"])
     for required in ("milestones", "epicOrder", "assignments"):
         assert required in schema["required"]
     assert "mode" not in schema["required"] and "flags" not in schema["required"]
 
 
-def test_create_and_update_take_a_secret_pat():
+def test_no_tool_takes_a_pat_or_a_connection_object_and_all_name_a_saved_project_flat():
     tools = tools_by_name()
-    for name in ("create_release_plan", "update_release_plan"):
-        assert tools[name].input_schema["properties"]["pat"]["format"] == "password"
-        assert "pat" in tools[name].input_schema["required"]
-    assert "pat" not in tools["validate_release_plan"].input_schema["properties"]
+    for tool in tools.values():
+        for name in ("pat", "connection"):
+            assert name not in tool.input_schema["properties"] and name not in tool.input_schema.get("required", [])
+    for name in ("create_release_plan", "validate_release_plan"):
+        schema = tools[name].input_schema
+        assert {"projectName", "scopeType", "scopePath"} <= set(schema["properties"]) & set(schema["required"])
+    fetch = tools["ado_fetch_backlog"].input_schema
+    assert set(fetch["properties"]) == {"projectName", "scopeType", "scopePath"} == set(fetch["required"])
     assert "planId" in tools["update_release_plan"].input_schema["required"]
     assert "name" not in tools["update_release_plan"].input_schema["required"]
 
@@ -199,7 +210,7 @@ def test_create_and_update_take_a_secret_pat():
 def test_get_release_plan_schema_returns_the_decisions_schema():
     schema = ok("get_release_plan_schema", {})
     assert schema == decisions_json_schema()
-    assert set(schema["properties"]) == {"connection", "mode", "milestones", "flags", "epicOrder", "assignments"}
+    assert set(schema["properties"]) == {"mode", "milestones", "flags", "epicOrder", "assignments"}
 
 
 def test_schema_descriptions_explain_unplanned():
@@ -239,18 +250,21 @@ def test_validate_lists_every_error_without_raising():
         assert part in text
 
 
-@pytest.mark.parametrize("connection", ["not an object", 5, [], None, {}])
-def test_validate_reports_a_bad_connection(connection):
-    result = ok("validate_release_plan", validate_args(connection=connection))
-    assert result["valid"] is False and result["errors"]
+@pytest.mark.parametrize(
+    "overrides", [{"projectName": 5}, {"projectName": "  "}, {"scopeType": "other"}, {"scopeType": 3}, {"scopePath": ""}, {"scopePath": [1]}]
+)
+def test_validate_reports_a_bad_project_or_scope(overrides):
+    result = ok("validate_release_plan", validate_args(**overrides))
+    assert result["valid"] is False and next(iter(overrides)) in result["errors"][0]
 
 
-def test_validate_requires_the_connection_and_applies_the_host_allowlist():
+def test_validate_requires_the_flat_project_and_scope_arguments_and_rejects_the_old_ones():
     args = validate_args()
-    bad_host = {**CONNECTION, "projectUrl": "https://evil.example.com/org/Proj"}
-    errors = ok("validate_release_plan", {**args, "connection": bad_host})["errors"]
-    assert errors and errors[0].startswith("connection.projectUrl:")
-    assert call("validate_release_plan", {k: v for k, v in args.items() if k != "connection"}).is_error
+    for key in ("projectName", "scopeType", "scopePath"):
+        assert call("validate_release_plan", {k: v for k, v in args.items() if k != key}).is_error
+    old = {k: v for k, v in args.items() if k not in CONNECTION}
+    result = ok("validate_release_plan", {**old, **CONNECTION, "connection": dict(CONNECTION), "source": "cloud"})
+    assert result == {"valid": True}  # unknown arguments are ignored, never used
 
 
 def test_validate_flags_need_sprints_mode():
@@ -306,12 +320,16 @@ def test_create_lists_every_decision_error_before_any_request(store):
     assert fake.requests == [] and store.writes == 0
 
 
-def test_create_refuses_a_disallowed_host_and_a_blank_pat_before_any_request(store):
+def test_create_refuses_a_blank_project_name_and_lists_missing_project_arguments_with_the_decision_errors(store):
     fake = FakeAdo()
     with use(fake):
-        bad_host = {**CONNECTION, "projectUrl": "https://evil.example.com/org/Proj"}
-        assert "connection.projectUrl" in failure("create_release_plan", create_args(connection=bad_host))
-        assert PAT_REQUIRED in failure("create_release_plan", create_args(pat="  "))
+        assert "projectName" in failure("create_release_plan", create_args(projectName="  "))
+        text = failure(
+            "create_release_plan",
+            {"name": "n", "milestones": "x", "epicOrder": [], "assignments": {}},
+        )
+        for part in ("projectName: is required", "scopeType: is required", "scopePath: is required", "milestones"):
+            assert part in text
     assert fake.requests == [] and store.writes == 0
 
 
@@ -397,7 +415,7 @@ def test_create_rejected_pat_message_is_the_existing_one(store):
 
 def test_create_unknown_scope_path_is_an_ado_error(store):
     with use():
-        text = failure("create_release_plan", create_args(connection={**CONNECTION, "scopePath": "Nope"}))
+        text = failure("create_release_plan", create_args(scopePath="Nope"))
     assert "Unknown Area path" in text and store.writes == 0
 
 
@@ -540,9 +558,10 @@ def test_update_needs_a_usable_stored_connection(state, store):
 
 
 def test_update_with_a_stored_host_no_longer_allowed_is_refused(store):
-    plan_id = store.add(stored_board(projectUrl="https://evil.example.com/org/Proj"))
+    evil = "https://evil.example.com/org/Proj"
+    plan_id = store.add(stored_board(projectUrl=evil))
     fake = FakeAdo()
-    with use(fake):
+    with use(fake, saved=[(PROJECT_NAME, evil, PAT)]):
         text = failure("update_release_plan", update_args(plan_id))
     assert "evil.example.com" in text or "allowed" in text.lower()
     assert fake.requests == []
@@ -675,12 +694,11 @@ def test_descriptions_tell_the_agent_the_id_is_internal_and_to_give_the_board_ur
     [
         {"pat": PAT},
         {"name": "n", "pat": PAT},
-        {"name": "n", "pat": PAT, "connection": dict(CONNECTION)},
-        {"name": 5, "pat": PAT, "connection": dict(CONNECTION), **DECISIONS},
-        {"name": "n", "pat": PAT, "connection": 7, "milestones": 1, "epicOrder": 2, "assignments": 3},
-        {"name": "n", "pat": [PAT], **DECISIONS},
-        {"name": "n", "pat": {"x": PAT}, "connection": dict(CONNECTION), **DECISIONS},
-        {"name": "n", "connection": dict(CONNECTION), **DECISIONS},
+        {"name": "n", "pat": PAT, **CONNECTION},
+        {"name": 5, "pat": PAT, **CONNECTION, **DECISIONS},
+        {"name": "n", "pat": PAT, "projectName": 7, "scopeType": 7, "milestones": 1, "epicOrder": 2, "assignments": 3},
+        {"name": "n", **CONNECTION, "projectName": 5, **DECISIONS},
+        {"name": "n", **CONNECTION, "scopeType": PAT, **DECISIONS},
     ],
 )
 def test_create_with_missing_or_malformed_arguments_never_echoes_the_pat(args, store, caplog):
@@ -704,8 +722,8 @@ def test_create_with_missing_or_malformed_arguments_never_echoes_the_pat(args, s
         {"planId": "abc", "pat": PAT, **DECISIONS},
         {"planId": True, "pat": PAT, **DECISIONS},
         {"planId": 1, "pat": PAT, "name": 3, **DECISIONS},
-        {"planId": 1, "pat": 12345, **DECISIONS},
-        {"planId": 1, **DECISIONS},
+        {"planId": 1, "pat": 12345},
+        {"planId": 1, "pat": PAT, **DECISIONS, "milestones": "x"},
     ],
 )
 def test_update_with_missing_or_malformed_arguments_never_echoes_the_pat(args, store, caplog):
@@ -728,11 +746,12 @@ def test_argument_errors_name_the_argument():
     for part in ("planId: must be an integer", "milestones: is required", "epicOrder: is required", "assignments: is required"):
         assert part in text
     text = failure("create_release_plan", {"pat": 5})
-    assert "name: is required" in text and "pat: must be a string" in text and "connection: is required" in text
+    assert "name: is required" in text and "projectName: is required" in text
+    assert_no_pat(text)
 
 
 def test_ado_fetch_backlog_with_missing_or_malformed_arguments_never_echoes_the_pat():
-    for args in ({"pat": PAT}, {"pat": PAT, "source": 5, "projectUrl": URL}, {"source": "cloud"}):
+    for args in ({"pat": PAT}, {"pat": PAT, "projectName": 5, "scopeType": 1}, {"projectName": "x"}):
         result = call("ado_fetch_backlog", args)
         assert result.is_error
         assert "input_value" not in wire(result)
@@ -747,17 +766,20 @@ def test_update_description_tells_the_agent_to_drop_stale_assignments():
 
 
 def test_tools_pass_the_current_user_as_owner(store):
-    with deps.bind_user(42), use():
+    with use(user=42):
         plan_id = ok("create_release_plan", create_args())["id"]
         ok("get_release_plan", {"planId": plan_id})
         ok("update_release_plan", update_args(plan_id))
     assert store.owners and set(store.owners) == {42}
 
 
-def test_tools_use_no_owner_without_a_bound_user(store):
-    with use():
-        ok("create_release_plan", create_args())
-    assert store.owners == [None]
+def test_create_and_update_need_a_signed_in_user_for_saved_projects(store):
+    plan_id = store.add(stored_board())
+    fake = FakeAdo()
+    with use(fake, user=None):
+        for name, args in (("create_release_plan", create_args()), ("update_release_plan", update_args(plan_id))):
+            assert plan_tools.projects.AUTH_REQUIRED in failure(name, args)
+    assert fake.requests == [] and store.writes == 0
 
 
 def test_list_passes_the_current_user(monkeypatch):
@@ -780,3 +802,95 @@ def test_a_plan_not_visible_to_the_caller_looks_like_not_found(store, monkeypatc
     monkeypatch.setattr(plan_tools.plans, "get_plan", invisible)
     with deps.bind_user(3):
         assert "not found" in failure("get_release_plan", {"planId": 1}).lower()
+
+
+# --- saved projects: the connection and the PAT come from the user's credentials ------------------
+
+
+def test_create_finds_the_project_case_insensitively_and_stores_the_same_source(store):
+    with use(saved=[(PROJECT_NAME, URL, PAT)]):
+        ok("create_release_plan", create_args(projectName=f"  {PROJECT_NAME.upper()} "))
+    row = store.rows[1]
+    assert (row.project_type, row.project_name) == ("cloud", PROJECT_NAME)
+    assert {k: row.state["source"][k] for k in ("kind", "projectUrl", "scopeType", "scopePath")} == {
+        "kind": "cloud", "projectUrl": URL, "scopeType": "area", "scopePath": SCOPE,
+    }
+
+
+def test_create_sends_the_saved_pat_to_ado(store):
+    fake = FakeAdo()
+    with use(fake):
+        ok("create_release_plan", create_args())
+    assert fake.requests
+    expected = "Basic " + base64.b64encode(f":{PAT}".encode()).decode()
+    assert all(request.headers["authorization"] == expected for request in fake.requests)
+
+
+def test_create_with_an_unknown_project_lists_the_saved_names(store):
+    fake = FakeAdo()
+    saved = [("Zeta", "https://dev.azure.com/o/Zeta", "p1"), (PROJECT_NAME, URL, PAT)]
+    with use(fake, saved=saved):
+        text = failure("create_release_plan", create_args(projectName="Nope"))
+    assert "'Nope' is not saved" in text and "'Fabrikam Plant', 'Zeta'" in text
+    assert_no_pat(text)
+    assert fake.requests == [] and store.writes == 0
+
+
+def test_create_with_no_saved_projects_says_so_and_points_to_settings(store):
+    with use(saved=[]):
+        text = failure("create_release_plan", create_args())
+    assert "No Azure DevOps projects are saved" in text and "Settings" in text
+
+
+def test_create_needs_a_signed_in_user(store):
+    fake = FakeAdo()
+    with use(fake, user=None):
+        assert plan_tools.projects.AUTH_REQUIRED in failure("create_release_plan", create_args())
+    assert fake.requests == []
+
+
+def test_create_reports_an_unreadable_stored_pat_without_secrets(store, monkeypatch):
+    from app.services import credentials
+
+    def broken(settings, token):
+        raise credentials.StoredPatUnreadableError(credentials.STORED_PAT_UNREADABLE)
+
+    monkeypatch.setattr(credentials, "decrypt_pat", broken)
+    with use():
+        text = failure("create_release_plan", create_args())
+    assert credentials.STORED_PAT_UNREADABLE in text
+    assert_no_pat(text)
+
+
+def test_update_finds_the_pat_by_the_stored_project_url_not_by_name(store):
+    plan_id = store.add(stored_board())
+    fake = FakeAdo()
+    with use(fake, saved=[("Renamed in Settings", URL.upper().replace("HTTPS", "https"), PAT)]):
+        ok("update_release_plan", update_args(plan_id))
+    expected = "Basic " + base64.b64encode(f":{PAT}".encode()).decode()
+    assert fake.requests and all(r.headers["authorization"] == expected for r in fake.requests)
+
+
+def test_update_without_a_credential_for_the_stored_url_lists_saved_projects(store):
+    plan_id = store.add(stored_board())
+    fake = FakeAdo()
+    with use(fake, saved=[("Other", "https://dev.azure.com/o/Other", PAT)]):
+        text = failure("update_release_plan", update_args(plan_id))
+    assert f"'{PROJECT_NAME}' is not saved" in text and "'Other'" in text
+    assert_no_pat(text)
+    assert fake.requests == [] and store.writes == 0
+
+
+def test_update_with_no_saved_projects_and_without_a_user(store):
+    plan_id = store.add(stored_board())
+    with use(saved=[]):
+        assert "No Azure DevOps projects are saved" in failure("update_release_plan", update_args(plan_id))
+    with use(user=None):
+        assert plan_tools.projects.AUTH_REQUIRED in failure("update_release_plan", update_args(plan_id))
+
+
+def test_validate_is_offline_and_never_looks_up_the_project():
+    fake = FakeAdo()
+    with use(fake, user=None, saved=[]):
+        assert ok("validate_release_plan", validate_args()) == {"valid": True}
+    assert fake.requests == []

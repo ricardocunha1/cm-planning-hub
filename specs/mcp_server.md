@@ -25,10 +25,10 @@ The MCP server is mounted in the API server at `/api/mcp` (Streamable HTTP, stat
 | `list_release_plans` | Paginated list of stored plans (`id`, name, project, `boardUrl`; no board). The `id` is an internal handle used only as `planId`; agents must not show it to the user. |
 | `get_release_plan` | One plan with its full board (descriptions included), `id` and `boardUrl`. |
 | `get_release_plan_schema` | The JSON Schema of the agent's decisions accepted by validate, create and update (no arguments). |
-| `validate_release_plan` | Checks the decisions offline (no Azure DevOps call, no PAT); returns `{valid: true}` or all errors; stores nothing. |
-| `create_release_plan` | Reads the backlog from Azure DevOps, builds the board from the decisions and stores a new plan. |
-| `update_release_plan` | Reads the backlog again, rebuilds the board from the decisions and replaces a plan's board (and optionally its name). |
-| `ado_fetch_backlog` | Reads an Azure DevOps backlog (descriptions included), same result as `POST /api/ado/backlog`. |
+| `validate_release_plan` | Checks the decisions offline (no Azure DevOps call, no database lookup, no PAT); returns `{valid: true}` or all errors; stores nothing. |
+| `create_release_plan` | Looks up the user's saved Azure DevOps project, reads its backlog from Azure DevOps, builds the board from the decisions and stores a new plan. |
+| `update_release_plan` | Reads the backlog again with the PAT the user saved for the plan's project, rebuilds the board from the decisions and replaces a plan's board (and optionally its name). |
+| `ado_fetch_backlog` | Takes `projectName`, `scopeType`, `scopePath` and reads that saved project's backlog (descriptions included), same result as `POST /api/ado/backlog`. |
 
 Create and update return a link to the board. Every failure (invalid decisions, unknown plan, database or Azure DevOps error) is returned as a tool error with a readable message.
 
@@ -38,23 +38,23 @@ Names are camelCase. `validate_release_plan`, `create_release_plan` and `update_
 
 | Argument | Meaning |
 | --- | --- |
-| `connection` | `{source: "onprem"\|"cloud", projectUrl, scopeType: "area"\|"iteration", scopePath}`. Required by validate and create; update uses the stored plan's connection and takes no `connection`. |
+| `projectName`, `scopeType`, `scopePath` | Flat arguments (there is no `connection` object). `projectName` is the name of one of the user's saved Azure DevOps projects (Settings), matched case-insensitively; `scopeType` is `"area"` or `"iteration"`; `scopePath` is the Area or Iteration path. Required by validate and create (`ado_fetch_backlog` takes only these three); update uses the stored plan's connection and takes none of them. |
 | `mode` | `"releases"` (default) or `"sprints"`. |
 | `milestones` | The board rows, in order: `{id, name, date?, color?}`. The color defaults by position. |
 | `flags` | Milestone flags `{id?, name?, date?, afterMsId}`; default none; only in `sprints` mode. |
 | `epicOrder` | Epic ids (integer or string) in board-column order, left to right. `"no-epic"` is the column of the Features without an Epic. |
 | `assignments` | `{featureId: milestoneId \| null}`. Keys are Feature ids (integer or numeric string). Features not listed are Unplanned. |
 
-`create_release_plan` also takes `name` and `pat`; `update_release_plan` takes `planId`, `pat` and an optional `name` (null keeps the stored name). `update_release_plan` is a full replace of the decisions: `mode` and `flags` default to `releases` and none, so the agent reads the plan with `get_release_plan` and resends what it keeps. Features absent from `assignments` become Unplanned.
+No tool takes a PAT, a project URL, a `source` or a `connection` object. `create_release_plan` also takes `name`; `update_release_plan` takes `planId` and an optional `name` (null keeps the stored name). `update_release_plan` is a full replace of the decisions: `mode` and `flags` default to `releases` and none, so the agent reads the plan with `get_release_plan` and resends what it keeps. Features absent from `assignments` become Unplanned.
 
 ### Building the board
 
-1. The server validates the name and the decisions (structure, duplicate milestone and flag ids, flag references, flags only in `sprints` mode, assignment values naming existing milestones or null, repeated `epicOrder` entries, `connection.projectUrl` host allowlist), reporting all errors at once, then checks the `connection` and the PAT (same messages as `ado_fetch_backlog`).
+1. The server validates the name and the decisions (structure, duplicate milestone and flag ids, flag references, flags only in `sprints` mode, assignment values naming existing milestones or null, repeated `epicOrder` entries), reporting all errors at once, then resolves `projectName` among the signed-in user's saved projects (see Rules) and checks the resulting connection (same messages as `ado_fetch_backlog`, including the host allowlist).
 2. It fetches the backlog like `ado_fetch_backlog` does, with the same description truncation.
 3. It groups it like the UI does when it creates a board from Azure DevOps: Features under their parent Epic in ascending id order, Features without a returned parent Epic in the Epic "Features without an Epic" (id `no-epic`, state and description empty), which exists only when there are such Features.
 4. Epics follow `epicOrder`; the Epics it omits are appended in ascending id order, with `no-epic` last. `"no-epic"` in `epicOrder` does nothing when there are no such Features. An id that is not in the backlog is an error listing every unknown id.
 5. An `assignments` key that is not a Feature of the backlog is an error listing every unknown id. Features are Unplanned unless assigned.
-6. The board records the project name returned by Azure DevOps, the scope, the fetch time, the connection (never the PAT) and the iterations. Sizes are trimmed and upper-cased.
+6. The board records the project name returned by Azure DevOps, the scope, the fetch time, the connection (`source` and `projectUrl` of the saved project, never the PAT) and the iterations. Sizes are trimmed and upper-cased.
 7. The board is validated strictly (see Rules) and stored. On update, all Azure DevOps fields are refreshed and the items that are no longer in the scope disappear (the update acts as a sync).
 
 `validate_release_plan` cannot check Epic and Feature ids, which need the backlog; `create_release_plan` and `update_release_plan` report them.
@@ -67,15 +67,15 @@ Tool errors are plain text. The messages for decisions are `<path>: <problem>` l
 - `assignments: unknown Feature id(s) not in the backlog: 888. Use the ids of the Features returned by ado_fetch_backlog.`
 - `assignments['102']: unknown milestone id 'zz'; use the id of an entry in milestones, or null for Unplanned`
 - `epicOrder[1]: duplicate Epic id '101'`
-- `connection: is required` (validate and create)
+- `projectName: is required`, `scopeType: is required`, `scopePath: is required` (validate and create)
 - `The plan's project cannot be changed (stored: cloud · Project).` when the backlog's project differs from the stored one.
 - `The stored plan has no usable Azure DevOps connection (source, projectUrl, scopeType, scopePath), so it cannot be updated by an agent.`
 
-The plan name, connection, PAT and Azure DevOps errors use the existing messages. Structural errors are reported before the reference errors, which need a well-formed input.
+The plan name, connection and Azure DevOps errors use the existing messages. Structural errors are reported before the reference errors, which need a well-formed input.
 
 ## Rules
 
-- **Azure DevOps link required.** Every board stored through MCP carries `source` (kind, project URL, project, scope), built from the `connection`, so Sync from ADO always works. `projectType` and `projectName` are derived from `source`, and a plan's project cannot change on update.
+- **Azure DevOps link required.** Every board stored through MCP carries `source` (kind, project URL, project, scope), built from the saved project and scope, so Sync from ADO always works. `projectType` and `projectName` are derived from `source`, and a plan's project cannot change on update.
 - **Strict validation.** Unlike the REST API, MCP rejects unknown keys and wrong types, reports all errors at once, fills optional fields and stores the normalized board, which equals what `normalizePlan` produces. The built board is validated again as a safety net.
 - **The JSON Schema of the decisions is the only guidance the server publishes** (the `get_release_plan_schema` tool and the argument schemas of the tools); the server publishes no resources. There is no example board or prompt: the agent, or a skill driving it, decides the milestones and the assignments. The validator checks structure, not intent.
 - **Work items come from Azure DevOps.** The agent never sends titles, states, sizes, iteration paths or descriptions; it reads the descriptions with `ado_fetch_backlog` and `get_release_plan` to decide.
@@ -87,13 +87,17 @@ The plan name, connection, PAT and Azure DevOps errors use the existing messages
   - **Flow of a desktop client:** `POST /api/mcp` without token → 401 with `resource_metadata` → fetch the metadata → read the provider's own metadata → register (dynamic client registration) or use a pre-registered client → authorization code + PKCE with `resource=<PUBLIC_BASE_URL>/api/mcp` → bearer token. **The OIDC provider must support** either dynamic client registration, or a pre-registered public client with PKCE (S256) whose redirect URIs include the desktop app's callback; and issue JWT access tokens whose `aud` matches the audience rule.
   - **Ownership:** plans created through MCP belong to the token's user; `list_release_plans`, `get_release_plan` and `update_release_plan` see what the REST API shows that user (their own plans and unowned ones). A plan not visible to the caller is reported as not found.
   - With `AUTH_ENABLED=false` (development and tests only) the endpoint stays open and plans are unowned.
-- **The PAT is a tool argument** of `create_release_plan`, `update_release_plan` and `ado_fetch_backlog`. It is used for that call only and is never stored, logged or returned.
+- **The PAT is never a tool argument.** The tools take the Azure DevOps project *name*; the project URL and the PAT come from the signed-in user's saved projects (`AdoCredential`, Settings). The PAT is decrypted for the call only and is never stored in a board, logged or returned.
+  - `create_release_plan` and `ado_fetch_backlog` find the project by `projectName` (trimmed, case-insensitive; with duplicate names the first by name then id wins). The `source` is derived from the saved URL: `cloud` if it is a valid Collaboration Hub URL, else `onprem`. The stored board `source` (`kind`, `projectUrl`, `scopeType`, `scopePath`) is unchanged.
+  - `update_release_plan` uses the stored plan's connection and finds the PAT by the stored `projectUrl` (case-insensitive) among the user's saved projects.
+  - If no saved project matches, the tool error says so and lists the names the user saved (or that none is saved, to add one in Settings). Unreadable or unconfigured stored PATs report the same messages as the REST API.
+  - With `AUTH_ENABLED=false` there is no user and so no saved projects: these tools fail with a clear error (sign-in must be enabled).
 - **No delete tool.** Deleting a plan stays a UI action.
 - **Descriptions** fetched from Azure DevOps are truncated (see `specs/release_plan.md`).
 
 ## Accepted limitations
 
 - Updates are a full replace and the last write wins. An open board does not refresh, so its autosave can overwrite an agent's update and the reverse: the user must close the board while an agent edits it.
-- The PAT passes through the model's context and the client's transcripts.
+- The user must save the Azure DevOps project and PAT in Settings before the agent can use it; the PAT itself never passes through the model's context.
 - Access tokens expire (typically within an hour) and the agent must refresh them; the server does not run an OAuth flow for the agent.
-- Updates need the PAT again and rebuild the board from Azure DevOps, so changes made to the board in the UI that are not in the agent's decisions (for example, work item data edited locally) are lost.
+- Updates need the plan's project to still be saved (same project URL) and rebuild the board from Azure DevOps, so changes made to the board in the UI that are not in the agent's decisions (for example, work item data edited locally) are lost.

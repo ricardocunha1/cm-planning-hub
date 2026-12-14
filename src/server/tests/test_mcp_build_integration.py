@@ -17,6 +17,7 @@ from app.mcp_server import deps
 from db_helpers import run_sql
 from test_mcp_tools_integration import (  # noqa: F401  (fixtures)
     PAT,
+    PROJECT_URL,
     URL,
     Mcp,
     _ado_args,
@@ -29,6 +30,7 @@ from test_mcp_tools_integration import (  # noqa: F401  (fixtures)
     fixed_clock,
     mcp,
     stack,
+    saved_project,  # autouse: the user's saved project
     update_args,
 )
 
@@ -73,7 +75,7 @@ def test_built_board_matches_the_backlog_and_the_client_grouping_rules(stack, fi
         "scope": backlog["scope"],
         "fetchedAt": backlog["fetchedAt"],
         "kind": "cloud",
-        "projectUrl": connection()["projectUrl"],
+        "projectUrl": PROJECT_URL,
         "scopeType": "area",
         "scopePath": connection()["scopePath"],
     }
@@ -203,16 +205,15 @@ def test_unknown_and_duplicate_ids_are_listed_at_once_and_store_nothing(stack):
 def test_validate_is_offline_and_agrees_with_create_on_offline_errors(stack):
     ado = FakeAdo()
     with deps.override_providers(ado_client=_serve(ado)):
-        args = {"connection": connection(), **full_args(assignments={"102": "nope"})}
+        args = {**connection(), **full_args(assignments={"102": "nope"})}
         result = stack.ok("validate_release_plan", args)
         assert result["valid"] is False and "unknown milestone id 'nope'" in "\n".join(result["errors"])
         # unknown backlog ids are not validate's business
-        assert stack.ok("validate_release_plan", {"connection": connection(), **full_args(epicOrder=[12345], assignments={"999": None})}) == {"valid": True}
+        assert stack.ok("validate_release_plan", {**connection(), **full_args(epicOrder=[12345], assignments={"999": None})}) == {"valid": True}
     assert ado.requests == []  # validate never calls Azure DevOps
-    # disallowed host is reported offline
-    bad = {**connection(), "projectUrl": "https://evil.example.com/org/Proj"}
-    result = stack.ok("validate_release_plan", {"connection": bad, **full_args()})
-    assert result["valid"] is False and "connection.projectUrl" in result["errors"][0]
+    # a malformed scope is refused offline
+    result = stack.ok("validate_release_plan", {**connection(), "scopeType": "other", **full_args()})
+    assert result["valid"] is False and "scopeType" in result["errors"][0]
 
 
 @pytest.mark.db
@@ -245,6 +246,7 @@ def test_unexpected_failure_while_building_is_generic_and_does_not_log_the_pat(s
     ("create_release_plan", {"name": "n", "pat": PAT}),
     ("update_release_plan", {"planId": 1, "pat": PAT}),
     ("ado_fetch_backlog", {"pat": PAT}),
+    ("ado_fetch_backlog", {"projectName": "x", "pat": PAT}),
 ])
 def test_pat_is_not_echoed_when_required_arguments_are_missing(mcp, tool, args):
     result = mcp.raw(tool, args)
@@ -354,7 +356,7 @@ def test_update_uses_the_stored_connection_not_one_sent_by_the_agent(stack):
     ado = FakeAdo()
     with deps.override_providers(ado_client=_serve(ado)):
         # `connection` is not an update argument: the call must not silently re-point the plan
-        result = stack.raw("update_release_plan", update_args(plan_id, connection={**connection(), "scopePath": "Other"}, **full_args()))
+        result = stack.raw("update_release_plan", update_args(plan_id, **{**connection(), "scopePath": "Other"}, **full_args()))
     state = stored(stack, plan_id)["state"]
     assert state["source"]["scopePath"] == connection()["scopePath"], result
 
@@ -472,18 +474,20 @@ def test_description_is_truncated_like_the_rest_route_and_oversized_boards_are_r
 def test_tool_input_schemas_advertise_the_decisions_and_update_has_no_connection(mcp):
     tools = {t["name"]: t["inputSchema"] for t in mcp.rpc("tools/list")["result"]["tools"]}
     for name in ("create_release_plan", "validate_release_plan"):
-        assert "connection" in tools[name]["required"]
+        assert {"projectName", "scopeType", "scopePath"} <= set(tools[name]["required"])
+        assert "connection" not in tools[name]["properties"]
         assert {"milestones", "epicOrder", "assignments"} <= set(tools[name]["required"])
     update = tools["update_release_plan"]
-    assert "connection" not in update["properties"] and "pat" in update["required"] and "planId" in update["required"]
-    assert "pat" in tools["create_release_plan"]["required"] and "name" in tools["create_release_plan"]["required"]
+    assert "connection" not in update["properties"] and "planId" in update["required"]
+    assert "name" in tools["create_release_plan"]["required"]
+    assert all("pat" not in schema["properties"] for schema in tools.values())
     for name in ("create_release_plan", "update_release_plan", "validate_release_plan"):
         for forbidden in ("state", "epics", "iterations"):
             assert forbidden not in tools[name]["properties"]
         assert tools[name]["properties"]["assignments"]["additionalProperties"]
     published = mcp.ok("get_release_plan_schema", {})
     assert published["properties"]["epicOrder"] and published["properties"]["assignments"]
-    assert "never stored" in mcp_tool_description(mcp, "create_release_plan")
+    assert "There is no PAT argument" in mcp_tool_description(mcp, "create_release_plan")
 
 
 def mcp_tool_description(mcp, name):
@@ -505,11 +509,10 @@ def _bad_argument_cases():
     c = connection()
     cases = []
     for tool, base in (
-        ("create_release_plan", {"name": "n", "pat": PAT, "connection": c, **good}),
-        ("update_release_plan", {"planId": 1, "pat": PAT, **good}),
+        ("create_release_plan", {"name": "n", **c, **good}),
+        ("update_release_plan", {"planId": 1, **good}),
     ):
         for key, value in [
-            ("pat", 5), ("pat", True), ("pat", {"x": PAT}), ("pat", [PAT]), ("pat", None), ("pat", 1.5),
             ("name", 5), ("name", [DECOY]), ("name", {"n": DECOY}),
             ("milestones", DECOY), ("milestones", {"id": DECOY}), ("milestones", [DECOY]), ("milestones", [{"id": DECOY}]),
             ("epicOrder", DECOY), ("epicOrder", [[DECOY]]), ("epicOrder", [{"a": DECOY}]),
@@ -519,19 +522,17 @@ def _bad_argument_cases():
             cases.append((tool, {**base, key: value}))
         cases.append((tool, {k: v for k, v in base.items() if k != "milestones"}))
     for key, value in [
-        ("connection", DECOY), ("connection", [DECOY]), ("connection", {"pat": DECOY}), ("connection", {**c, "pat": DECOY}),
-        ("connection", {**c, "source": DECOY}), ("connection", {**c, "projectUrl": DECOY}), ("connection", {**c, "scopePath": 5}),
-        ("connection", {**c, "scopeType": DECOY}), ("connection", {**c, "projectUrl": 5}), ("connection", {DECOY: 1}),
+        ("projectName", " "), ("projectName", [DECOY]), ("projectName", {"x": DECOY}), ("projectName", 5),
+        ("scopePath", 5), ("scopePath", [DECOY]), ("scopeType", DECOY), ("scopeType", 5), ("scopeType", [DECOY]),
     ]:
-        cases.append(("create_release_plan", {"name": "n", "pat": PAT, "connection": c, **good, key: value}))
-    update_only = {"planId": 1, "pat": PAT, **good}
+        cases.append(("create_release_plan", {"name": "n", **c, **good, key: value}))
+    update_only = {"planId": 1, **good}
     for pid in ("1", 1.5, True, None, [DECOY], {"a": DECOY}, DECOY):
         cases.append(("update_release_plan", {**update_only, "planId": pid}))
-    ado = {"source": "cloud", "projectUrl": c["projectUrl"], "pat": PAT, "scopeType": "area", "scopePath": c["scopePath"]}
-    for key, value in [("source", 5), ("source", DECOY), ("projectUrl", DECOY), ("projectUrl", [DECOY]), ("scopeType", DECOY),
-                       ("scopePath", {"p": DECOY}), ("scopePath", 5), ("pat", 5), ("pat", [PAT]), ("pat", None), ("source", None)]:
-        cases.append(("ado_fetch_backlog", {**ado, key: value}))
-        return cases
+    for key, value in [("projectName", 5), ("projectName", [DECOY]), ("projectName", None), ("scopeType", DECOY),
+                       ("scopePath", {"p": DECOY}), ("scopePath", 5), ("scopeType", None)]:
+        cases.append(("ado_fetch_backlog", {**c, key: value}))
+    return cases
 
 
 @pytest.mark.parametrize("tool,args", _bad_argument_cases())
@@ -559,14 +560,14 @@ def _dead_db():
 
 
 def test_argument_errors_are_listed_together_in_a_stable_order(mcp):
-    text = mcp.fail("create_release_plan", {"name": 5, "pat": 5, "connection": connection(), "milestones": 3, "epicOrder": [], "assignments": {}})
+    text = mcp.fail("create_release_plan", {"name": 5, **connection(), "milestones": 3, "epicOrder": [], "assignments": {}})
     lines = text.splitlines()
     assert lines[0].endswith("Release plan is invalid:")
     body = [line for line in lines if line.startswith("- ")]
-    assert body[0].startswith("- name:") and body[1].startswith("- pat:") and any("milestones" in line for line in body[2:])
-    text = mcp.fail("update_release_plan", {"planId": "x", "pat": None, "milestones": MS, "epicOrder": [], "assignments": {}})
+    assert body[0].startswith("- name:") and any("milestones" in line for line in body[1:])
+    text = mcp.fail("update_release_plan", {"planId": "x", "milestones": MS, "epicOrder": [], "assignments": {}})
     body = [line for line in text.splitlines() if line.startswith("- ")]
-    assert body[0].startswith("- planId:") and body[1].startswith("- pat:")
+    assert body[0].startswith("- planId:")
     # nothing is a stack trace or SDK text
     assert "validation error" not in text and "pydantic" not in text
 
@@ -577,7 +578,7 @@ def test_name_pat_and_planid_errors_precede_any_lookup(stack):
     with deps.override_providers(ado_client=_serve(ado)):
         assert "planId: must be an integer" in stack.fail("update_release_plan", update_args("7"))
         assert "Release plan not found: 999" in stack.fail("update_release_plan", update_args(999))
-        assert "pat: must be a string" in stack.fail("create_release_plan", create_args(pat=5))
+        assert "name: must be a string" in stack.fail("create_release_plan", create_args(name=5))
     assert ado.requests == [] or all("/999" not in str(r.url) for r in ado.requests)
     assert stack.ok("list_release_plans", {})["total"] == 0
 
@@ -585,26 +586,23 @@ def test_name_pat_and_planid_errors_precede_any_lookup(stack):
 def test_ado_fetch_backlog_arguments_and_output_are_unchanged(mcp, fixed_clock):
     tools = {t["name"]: t for t in mcp.rpc("tools/list")["result"]["tools"]}
     schema = tools["ado_fetch_backlog"]["inputSchema"]
-    assert schema["required"] == ["source", "projectUrl", "pat", "scopeType", "scopePath"]
+    assert schema["required"] == ["projectName", "scopeType", "scopePath"]
     props = schema["properties"]
-    assert props["source"]["enum"] == ["onprem", "cloud"] and props["scopeType"]["enum"] == ["area", "iteration"]
+    assert props["scopeType"]["enum"] == ["area", "iteration"]
     for name in ("create_release_plan", "update_release_plan", "ado_fetch_backlog"):
-        pat = tools[name]["inputSchema"]["properties"]["pat"]
-        assert pat["type"] == "string" and pat["format"] == "password" and pat["writeOnly"] is True and pat["description"]
-        assert "pat" in tools[name]["inputSchema"]["required"]
+        assert "pat" not in tools[name]["inputSchema"]["properties"]
     for name, schema in ((n, t["inputSchema"]) for n, t in tools.items()):
         for prop, spec in schema["properties"].items():
             if name in ("create_release_plan", "update_release_plan", "ado_fetch_backlog", "validate_release_plan"):
                 assert spec.get("description") or "$ref" in spec or "anyOf" in spec, (name, prop)
     assert tools["update_release_plan"]["inputSchema"]["properties"]["name"]["anyOf"]
     assert tools["update_release_plan"]["inputSchema"]["properties"]["planId"]["type"] == "integer"
-    assert "default" not in tools["create_release_plan"]["inputSchema"]["properties"]["pat"]
     # output still equals the REST route
     with deps.override_providers(ado_client=_serve(_fake_ado())):
         out = mcp.ok("ado_fetch_backlog", _ado_args())
     assert set(out) == {"project", "projectUrl", "scope", "fetchedAt", "workItems", "iterations", "warnings"}
-    # a blank PAT still reaches the existing connection check
-    message = mcp.fail("ado_fetch_backlog", _ado_args(pat="  "))
+    # a blank project name is refused before any lookup
+    message = mcp.fail("ado_fetch_backlog", _ado_args(projectName="  "))
     assert "arguments" not in message and "validation error" not in message
 
 
@@ -619,7 +617,7 @@ def test_unknown_extra_arguments_are_ignored_without_echo(mcp):
     ado = FakeAdo(failures={"any": "401"})
     with deps.override_providers(ado_client=_serve(ado)):
         for tool, args in (
-            ("create_release_plan", create_args(bogus=DECOY, **{"pat": PAT})),
+            ("create_release_plan", create_args(bogus=DECOY, pat=PAT)),
             ("update_release_plan", update_args(1, bogus=DECOY)),
             ("ado_fetch_backlog", {**_ado_args(), "bogus": DECOY}),
         ):

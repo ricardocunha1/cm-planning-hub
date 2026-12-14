@@ -5,7 +5,7 @@ a PAT that never leaves the server."""
 import base64
 import json
 import logging
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from datetime import datetime, timezone
 
 import pytest
@@ -15,12 +15,12 @@ from ado_fakes import PROJECT_NAME, FakeAdo, mock_http_client, synthetic_backlog
 from app.api.ado_routes import get_ado_http_client
 from app.config import Settings, get_settings
 from app.main import app
-from app.mcp_server import ado_tools, deps
+from app.mcp_server import ado_tools, deps, projects
 from app.mcp_server.errors import UNEXPECTED_ERROR
 from app.services import ado_backlog
 from app.services.ado_backlog import SCOPE_REQUIRED
 from app.services.ado_client import PAT_REJECTED, UNEXPECTED_RESPONSE
-from app.services.ado_url import PAT_REQUIRED, SOURCE_REQUIRED, URL_REQUIRED
+from mcp_credentials import saved_projects
 from mcp_helpers import call, failure, ok, wire
 
 PAT = "SeCrEt-pat-ZZ9-0123456789abcdef"
@@ -28,13 +28,9 @@ CLOUD_URL = "https://dev.azure.com/contoso/Fabrikam%20Plant"
 SETTINGS = Settings(
     ado_allowed_hosts=("dev.azure.com",), ado_timeout_seconds=5.0, ado_description_max_chars=10
 )
-ARGS = {
-    "source": "cloud",
-    "projectUrl": CLOUD_URL,
-    "pat": PAT,
-    "scopeType": "area",
-    "scopePath": f"{PROJECT_NAME}\\Team A",
-}
+ARGS = {"projectName": PROJECT_NAME, "scopeType": "area", "scopePath": f"{PROJECT_NAME}\\Team A"}
+REST_ARGS = {"source": "cloud", "projectUrl": CLOUD_URL, "pat": PAT, "scopeType": "area", "scopePath": ARGS["scopePath"]}
+SAVED = [(PROJECT_NAME, CLOUD_URL, PAT)]
 SECRETS = (PAT, base64.b64encode(f":{PAT}".encode()).decode())
 
 
@@ -44,15 +40,19 @@ def fixed(monkeypatch):
     monkeypatch.setattr(ado_backlog, "_utc_now", lambda: datetime(2026, 10, 23, 10, 0, 0, tzinfo=timezone.utc))
 
 
-def use(handler):
-    """Serve fake ADO to the tool through the `deps` seam."""
+def use(handler, *, user: int | None = 1, saved: list[tuple[str, str, str]] | None = None):
+    """Serve fake ADO to the tool through the `deps` seam, as `user` (None =
+    authentication disabled) with `saved` projects (default: the Fabrikam one)."""
 
     @asynccontextmanager
     async def provider():
         async with mock_http_client(handler) as http:
             yield http
 
-    return deps.override_providers(ado_client=provider)
+    stack = ExitStack()
+    stack.enter_context(saved_projects(SETTINGS, SAVED if saved is None else saved, user=user))
+    stack.enter_context(deps.override_providers(ado_client=provider))
+    return stack
 
 
 def assert_no_pat(text: str) -> None:
@@ -72,7 +72,7 @@ def test_same_json_as_the_rest_route_including_a_truncated_description():
     app.dependency_overrides[get_ado_http_client] = http_client
     app.dependency_overrides[get_settings] = lambda: SETTINGS
     try:
-        rest = TestClient(app).post("/api/ado/backlog", json=ARGS)
+        rest = TestClient(app).post("/api/ado/backlog", json=REST_ARGS)
     finally:
         app.dependency_overrides.clear()
     assert rest.status_code == 200
@@ -92,16 +92,57 @@ def test_success_result_and_logs_have_no_pat(caplog):
 
 
 def test_field_errors_use_the_existing_messages():
-    text = failure("ado_fetch_backlog", {"source": "", "projectUrl": " ", "pat": " ", "scopeType": "x", "scopePath": ""})
-    assert text.splitlines()[0].endswith(SOURCE_REQUIRED)
-    for message in (URL_REQUIRED, PAT_REQUIRED, SCOPE_REQUIRED):
-        assert message in text
+    fake = FakeAdo()
+    with use(fake):
+        text = failure("ado_fetch_backlog", {"projectName": " ", "scopeType": "x", "scopePath": ""})
+        assert "projectName: is required" in text and SCOPE_REQUIRED in text
+        assert "projectName: is required" in failure("ado_fetch_backlog", {"scopeType": "area", "scopePath": "a"})
+        assert "scopePath: must be a string" in failure(
+            "ado_fetch_backlog", {"projectName": "x", "scopeType": "area", "scopePath": 5}
+        )
+    assert fake.requests == []
+
+
+def test_the_project_name_is_matched_case_insensitively():
+    with use(FakeAdo()):
+        result = ok("ado_fetch_backlog", {**ARGS, "projectName": f" {PROJECT_NAME.lower()} "})
+    assert result["project"]["name"] == PROJECT_NAME
+
+
+def test_an_unknown_project_lists_the_saved_names_and_calls_nothing():
+    fake = FakeAdo()
+    with use(fake, saved=[("Zeta", "https://dev.azure.com/o/Zeta", "p"), (PROJECT_NAME, CLOUD_URL, PAT)]):
+        text = failure("ado_fetch_backlog", {**ARGS, "projectName": "Nope"})
+    assert "'Nope' is not saved" in text and "'Fabrikam Plant', 'Zeta'" in text
+    assert fake.requests == []
+    assert_no_pat(text)
+
+
+def test_no_saved_projects_says_so_and_points_to_settings():
+    with use(FakeAdo(), saved=[]):
+        text = failure("ado_fetch_backlog", ARGS)
+    assert "No Azure DevOps projects are saved" in text and "Settings" in text
+
+
+def test_authentication_disabled_is_a_clear_error():
+    fake = FakeAdo()
+    with use(fake, user=None):
+        assert projects.AUTH_REQUIRED in failure("ado_fetch_backlog", ARGS)
+    assert fake.requests == []
+
+
+def test_the_saved_pat_is_sent_to_ado_and_a_stray_pat_argument_is_ignored():
+    fake = FakeAdo()
+    with use(fake):
+        ok("ado_fetch_backlog", {**ARGS, "pat": "other-pat"})
+    expected = "Basic " + base64.b64encode(f":{PAT}".encode()).decode()
+    assert fake.requests and all(r.headers["authorization"] == expected for r in fake.requests)
 
 
 def test_disallowed_host_is_refused_before_any_request():
     fake = FakeAdo()
-    with use(fake):
-        text = failure("ado_fetch_backlog", {**ARGS, "projectUrl": "https://evil.example.com/org/Proj"})
+    with use(fake, saved=[(PROJECT_NAME, "https://evil.example.com/org/Proj", PAT)]):
+        text = failure("ado_fetch_backlog", ARGS)
     assert "evil.example.com" in text or "allowed" in text.lower()
     assert fake.requests == []
 
@@ -122,11 +163,11 @@ def test_rejected_pat_message_is_the_existing_one():
         assert PAT_REJECTED in failure("ado_fetch_backlog", ARGS)
 
 
-@pytest.mark.parametrize("pat", ["bad\x01pat", "pat-\udcff"])
-def test_a_pat_that_can_never_be_valid_is_rejected_without_a_request(pat):
+@pytest.mark.parametrize("pat", ["bad\x01pat"])
+def test_a_saved_pat_that_can_never_be_valid_is_rejected_without_a_request(pat):
     fake = FakeAdo()
-    with use(fake):
-        result = call("ado_fetch_backlog", {**ARGS, "pat": pat})
+    with use(fake, saved=[(PROJECT_NAME, CLOUD_URL, pat)]):
+        result = call("ado_fetch_backlog", ARGS)
     assert result.is_error
     assert fake.requests == []
     assert pat not in wire(result)
@@ -159,10 +200,10 @@ def test_an_unexpected_error_is_generic_and_logs_no_secret(monkeypatch, caplog):
     assert "RuntimeError" in caplog.text
 
 
-def test_tool_schema_marks_the_pat_as_a_secret_and_source_as_required():
+def test_tool_schema_takes_a_project_name_and_no_pat():
     from mcp_helpers import run_client
 
     tool = next(t for t in run_client(lambda c: c.list_tools()).tools if t.name == "ado_fetch_backlog")
-    assert set(tool.input_schema["required"]) == {"source", "projectUrl", "pat", "scopeType", "scopePath"}
-    assert tool.input_schema["properties"]["pat"]["format"] == "password"
-    assert tool.input_schema["properties"]["source"]["enum"] == ["onprem", "cloud"]
+    assert set(tool.input_schema["required"]) == {"projectName", "scopeType", "scopePath"}
+    assert set(tool.input_schema["properties"]) == {"projectName", "scopeType", "scopePath"}
+    assert "PAT argument" in tool.description

@@ -17,7 +17,9 @@ from app.services.plan_from_backlog import (
 
 HOSTS = ("dev.azure.com",)
 URL = "https://dev.azure.com/org/Proj"
-CONNECTION = {"source": "cloud", "projectUrl": URL, "scopeType": "area", "scopePath": "Proj\\Team"}
+CONNECTION = {"projectName": "Proj", "scopeType": "area", "scopePath": "Proj\\Team"}
+# What `projects.resolve_connection` hands to `build_board`.
+RESOLVED = {"source": "cloud", "projectUrl": URL, "scopeType": "area", "scopePath": "Proj\\Team"}
 
 
 def item(item_id: int, kind: str, title: str, parent: int | None = None, **extra: Any) -> dict[str, Any]:
@@ -53,7 +55,7 @@ BACKLOG = backlog(
 
 def raw(**overrides: Any) -> dict[str, Any]:
     data: dict[str, Any] = {
-        "connection": dict(CONNECTION),
+        **CONNECTION,
         "milestones": [{"id": "ms_a", "name": "MVP"}, {"id": "ms_b", "name": "GA"}],
         "epicOrder": [],
         "assignments": {},
@@ -63,14 +65,14 @@ def raw(**overrides: Any) -> dict[str, Any]:
 
 
 def decisions(**overrides: Any):
-    result = parse_decisions(raw(**overrides), HOSTS, with_connection=True)
+    result = parse_decisions(raw(**overrides), with_connection=True)
     assert result.errors == []
     assert result.decisions is not None
     return result.decisions
 
 
 def build(**overrides: Any):
-    return build_board(BACKLOG, "Plan", decisions(**overrides), CONNECTION)
+    return build_board(BACKLOG, "Plan", decisions(**overrides), RESOLVED)
 
 
 def epic_ids(board: dict[str, Any]) -> list[Any]:
@@ -154,7 +156,7 @@ def test_epic_order_places_columns_and_appends_the_omitted_ones():
 
 def test_no_epic_in_the_order_is_a_no_op_without_orphans():
     only_epics = backlog(item(1, "Epic", "E"), item(2, "Feature", "F", parent=1))
-    board, errors = build_board(only_epics, "P", decisions(epicOrder=[NO_EPIC_ID, 1]), CONNECTION)
+    board, errors = build_board(only_epics, "P", decisions(epicOrder=[NO_EPIC_ID, 1]), RESOLVED)
     assert errors == [] and board is not None and epic_ids(board) == [1]
 
 
@@ -188,16 +190,16 @@ def test_unknown_epic_and_feature_errors_are_reported_at_once():
 def test_items_gone_from_the_backlog_are_dropped_and_input_is_not_mutated():
     data = raw(assignments={"11": "ms_a"})
     before = copy.deepcopy(data)
-    result = parse_decisions(data, HOSTS, with_connection=True)
+    result = parse_decisions(data, with_connection=True)
     assert data == before
     smaller = backlog(item(10, "Epic", "First"), item(11, "Feature", "F11", parent=10))
-    board, errors = build_board(smaller, "P", result.decisions, CONNECTION)
+    board, errors = build_board(smaller, "P", result.decisions, RESOLVED)
     assert errors == [] and board is not None
     assert [(e["id"], [f["id"] for f in e["features"]]) for e in board["epics"]] == [(10, [11])]
 
 
 def test_empty_backlog_gives_an_empty_board():
-    board, errors = build_board(backlog(), "P", decisions(), CONNECTION)
+    board, errors = build_board(backlog(), "P", decisions(), RESOLVED)
     assert errors == [] and board is not None and board["epics"] == []
 
 
@@ -205,38 +207,40 @@ def test_empty_backlog_gives_an_empty_board():
 
 
 def errors_of(**overrides: Any) -> list[str]:
-    return parse_decisions(raw(**overrides), HOSTS, with_connection=True).errors
+    return parse_decisions(raw(**overrides), with_connection=True).errors
 
 
 def test_valid_decisions_have_defaults():
-    parsed = parse_decisions(raw(), HOSTS, with_connection=True)
+    parsed = parse_decisions(raw(), with_connection=True)
     assert parsed.errors == [] and parsed.decisions is not None
     assert parsed.decisions.mode == "releases" and parsed.decisions.flags == []
 
 
 def test_connection_is_required_only_when_asked():
     data = raw()
-    del data["connection"]
-    assert parse_decisions(data, HOSTS, with_connection=True).errors == ["connection: is required"]
-    assert parse_decisions(data, HOSTS, with_connection=False).errors == []
+    for key in CONNECTION:
+        del data[key]
+    assert parse_decisions(data, with_connection=True).errors == [
+        "projectName: is required", "scopeType: is required", "scopePath: is required",
+    ]
+    assert parse_decisions(data, with_connection=False).errors == []
 
 
 def test_structural_errors_are_all_reported_with_paths():
     errors = errors_of(
         mode="weeks", milestones=[{"id": "a", "name": ""}, 5], epicOrder="x", assignments={"1": 3},
-        connection={"source": "x", "projectUrl": "", "scopeType": "area", "extra": 1},
+        projectName="", scopeType="area", scopePath=7, extra=1,
     )
     text = "\n".join(errors)
-    for part in ("mode:", "milestones[0].name", "milestones[1]", "epicOrder", "assignments.1", "connection.source",
-                 "connection.projectUrl", "connection.scopePath", "connection.extra"):
+    for part in ("mode:", "milestones[0].name", "milestones[1]", "epicOrder", "assignments.1", "projectName", "scopePath", "extra"):
         assert part in text, part
 
 
 @pytest.mark.parametrize("value", [5, "no", [], None])
 def test_non_object_assignments_and_missing_fields_are_errors_not_crashes(value):
     assert errors_of(assignments=value)
-    data = {"connection": CONNECTION}
-    assert len(parse_decisions(data, HOSTS, with_connection=True).errors) == 3  # milestones, epicOrder, assignments
+    data = dict(CONNECTION)
+    assert len(parse_decisions(data, with_connection=True).errors) == 3  # milestones, epicOrder, assignments
 
 
 def test_duplicate_milestone_and_flag_ids_and_flag_references():
@@ -271,16 +275,19 @@ def test_bool_epic_id_and_blank_string_are_rejected():
     assert errors_of(epicOrder=[True]) and errors_of(epicOrder=["  "])
 
 
-def test_connection_host_allowlist():
-    errors = errors_of(connection={**CONNECTION, "projectUrl": "https://evil.example.com/org/Proj"})
-    assert len(errors) == 1 and errors[0].startswith("connection.projectUrl:")
+def test_project_and_scope_are_flat_arguments_and_old_fields_are_rejected():
+    text = "\n".join(errors_of(source="cloud", projectUrl=URL, pat="x", connection=dict(CONNECTION)))
+    for part in ("source", "projectUrl", "pat", "connection"):
+        assert part in text
+    assert errors_of(projectName="   ")
+    assert errors_of(scopeType="other")
 
 
 def test_decisions_json_schema_describes_the_slim_input():
     schema = decisions_json_schema()
-    assert set(schema["properties"]) == {"connection", "mode", "milestones", "flags", "epicOrder", "assignments"}
+    assert set(schema["properties"]) == {"mode", "milestones", "flags", "epicOrder", "assignments"}
     assert schema["properties"]["mode"]["enum"] == ["releases", "sprints"]
-    assert schema["$defs"]["Connection"]["properties"]["source"]["enum"] == ["onprem", "cloud"]
+    assert "Connection" not in schema.get("$defs", {})
     assert set(schema["required"]) == {"milestones", "epicOrder", "assignments"}
     assert all("description" in p for p in schema["properties"].values())
 
@@ -291,6 +298,6 @@ def test_size_is_trimmed_with_the_javascript_whitespace_set():
         item(2, "Feature", "F", parent=1, size="﻿  l　"),
         item(3, "Feature", "G", parent=1, size="\x1cm\x1c"),  # not whitespace for JS trim()
     )
-    board, errors = build_board(items, "P", decisions(), CONNECTION)
+    board, errors = build_board(items, "P", decisions(), RESOLVED)
     assert errors == [] and board is not None
     assert [f["size"] for f in board["epics"][0]["features"]] == ["L", "\x1cM\x1c"]

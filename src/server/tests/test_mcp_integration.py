@@ -12,6 +12,7 @@ the board, which must equal the `planFromBacklog` port below.
 """
 
 import copy
+import json
 from datetime import datetime, timezone
 
 import pytest
@@ -22,7 +23,17 @@ from app.services import ado_backlog
 from app.services.plan_board import validate_board
 
 # fixtures / helpers shared with the MCP tools integration suite
-from test_mcp_tools_integration import _ado_args, _serve, env, mcp, stack  # noqa: F401
+from mcp_credentials import saved_projects_over_http  # noqa: F401
+from test_mcp_tools_integration import (  # noqa: F401
+    PAT,
+    PROJECT_URL,
+    _ado_args,
+    _serve,
+    env,
+    mcp,
+    saved_project,  # autouse: the user's saved project
+    stack,
+)
 
 HOSTS = ("dev.azure.com",)
 MS_COLORS_0 = "#4E98D1"
@@ -60,7 +71,7 @@ def plan_from_backlog(backlog: dict, args: dict, milestone_id: str = "ms_test001
         "name": f"{backlog['project']['name']} – Feature Release Plan",
         "source": {
             "system": "Azure DevOps", "project": backlog["project"]["name"], "scope": backlog["scope"],
-            "fetchedAt": backlog["fetchedAt"], "kind": args["source"], "projectUrl": args["projectUrl"],
+            "fetchedAt": backlog["fetchedAt"], "kind": "cloud", "projectUrl": PROJECT_URL,
             "scopeType": args["scopeType"], "scopePath": args["scopePath"],
         },
         "iterations": [{"path": i["path"], "finishDate": i["finishDate"]} for i in backlog["iterations"]],
@@ -84,9 +95,8 @@ def _fetch(stack):
 
 def _agent_args(args: dict, **overrides) -> dict:
     """create_release_plan arguments: only the agent's decisions, no titles, states or descriptions."""
-    connection = {k: args[k] for k in ("source", "projectUrl", "scopeType", "scopePath")}
     return {
-        "name": "Agent plan", "pat": args["pat"], "connection": connection,
+        "name": "Agent plan", **args,
         "milestones": [{"id": "ms_test001", "name": "MVP"}],
         "epicOrder": [101, 201, NO_EPIC_ID],
         "assignments": {"102": "ms_test001", "103": "ms_test001", "104": "ms_test001", "105": "ms_test001"},
@@ -115,7 +125,7 @@ def test_agent_flow_fetch_decide_create_get_update_and_ui_put(stack, fixed_clock
     assert detail.json()["state"] == expected
     assert stack.ok("get_release_plan", {"planId": plan_id})["state"] == expected
     assert [e["id"] for e in expected["epics"]] == [101, 201, NO_EPIC_ID]
-    assert args["pat"] not in detail.text
+    assert PAT not in detail.text and PAT not in json.dumps(created) and PAT not in json.dumps(backlog)
     # what the server stored passes the strict validator unchanged
     validated = validate_board(copy.deepcopy(expected), HOSTS)
     assert validated.errors == [] and validated.board == expected
@@ -127,8 +137,8 @@ def test_agent_flow_fetch_decide_create_get_update_and_ui_put(stack, fixed_clock
         "assignments": {"102": "ms_second1"},
     }
     with deps.override_providers(ado_client=_serve(FakeAdo(work_items=synthetic_backlog()))):
-        updated = stack.ok("update_release_plan", {"planId": plan_id, "pat": args["pat"], "name": "Renamed by agent", **decisions})
-    assert updated["name"] == "Renamed by agent"
+        updated = stack.ok("update_release_plan", {"planId": plan_id, "name": "Renamed by agent", **decisions})
+    assert updated["name"] == "Renamed by agent" and PAT not in json.dumps(updated)
     stored = stack.client.get(f"/api/plan/{plan_id}").json()
     assert stored["name"] == "Renamed by agent" and stored["state"]["name"] == "Renamed by agent"
     assert [e["id"] for e in stored["state"]["epics"]] == [NO_EPIC_ID, 201, 101]
@@ -148,7 +158,6 @@ def test_agent_flow_fetch_decide_create_get_update_and_ui_put(stack, fixed_clock
 def test_normalized_board_fixture_is_a_fixed_point_of_validate_board():
     """The fixture the client's Vitest test (`mcpBoard.test.ts`) feeds to `normalizePlan`
     must be exactly what the strict validator emits (both modes, flags, `no-epic` Epic)."""
-    import json
     from pathlib import Path
 
     fixture = json.loads((Path(__file__).parent / "fixtures" / "mcp_board_normalized.json").read_text(encoding="utf-8"))
